@@ -13,6 +13,7 @@ let package = Package(
         .target(name: "MacPulseCore"),
         .executableTarget(name: "MacPulse", dependencies: ["MacPulseCore"]),
         .executableTarget(name: "MacPulseFanHelper", dependencies: ["MacPulseCore"]),
+        .testTarget(name: "MacPulseTests", dependencies: ["MacPulse"]),
         .testTarget(name: "MacPulseCoreTests", dependencies: ["MacPulseCore"]),
     ]
 )

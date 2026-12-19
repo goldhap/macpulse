@@ -49,19 +49,22 @@ struct HeroHeader: View {
     var accent: Color
     var health: Health = .normal
     var chips: [HeroChip] = []
+    var stableSubtitle = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 14) {
-                leading
-                Spacer(minLength: 12)
-                trailing(alignment: .trailing)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                leading
-                trailing(alignment: .leading)
+        Group {
+            if stableSubtitle {
+                horizontalHeader
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    horizontalHeader
+                    VStack(alignment: .leading, spacing: 10) {
+                        leading
+                        trailing(alignment: .leading)
+                    }
+                }
             }
         }
         .padding(14)
@@ -77,6 +80,14 @@ struct HeroHeader: View {
             .strokeBorder(accent.opacity(contrast == .increased ? 0.55 : 0.20)))
     }
 
+    private var horizontalHeader: some View {
+        HStack(alignment: .center, spacing: 14) {
+            leading
+            Spacer(minLength: 12)
+            trailing(alignment: .trailing)
+        }
+    }
+
     private var leading: some View {
         HStack(alignment: .center, spacing: 12) {
             IconChip(icon: icon, color: accent, size: 44)
@@ -85,8 +96,15 @@ struct HeroHeader: View {
                     Text(title).font(.title2.weight(.bold)).fixedSize(horizontal: true, vertical: false)
                     HealthPill(health: health)
                 }
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if stableSubtitle {
+                        Text(subtitle).lineLimit(2, reservesSpace: true).help(subtitle)
+                    } else {
+                        Text(subtitle)
+                    }
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 if !chips.isEmpty {
                     FlowLayout(spacing: 6) {
                         ForEach(chips) { chip in
@@ -1561,34 +1579,18 @@ struct ProcessesView: View {
     @State private var search = ""
     @State private var sortByCPU = true
     @State private var pendingQuit: ProcessInfoRow?
-    @State private var selectedPID: Int32?
+    @State private var selection: ProcessIdentity?
     @State private var quitError: String?
-    /// Sorted/filtered rows are cached and recomputed only when the
-    /// process list, search, or sort changes — previously `rows` was a
-    /// computed property re-sorting ~700 rows several times per render,
-    /// and renders happen on every 2 s tick.
     @State private var rows: [ProcessInfoRow] = []
-    @State private var scrollingProcesses = false
-    @State private var processOrderPaused = false
-    private func recomputeRows() {
-        let filtered = search.isEmpty ? monitor.processes
-            : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
-        rows = filtered.sorted {
-            if sortByCPU {
-                let left = $0.cpuPercent ?? -1, right = $1.cpuPercent ?? -1
-                return left == right ? $0.pid < $1.pid : left > right
-            }
-            return $0.memoryBytes == $1.memoryBytes ? $0.pid < $1.pid : $0.memoryBytes > $1.memoryBytes
+    @State private var orderHeld = false
+    @State private var sortRequest = 0
+
+    private func recomputeRows(resetPosition: Bool = false) {
+        rows = ProcessList.sorted(monitor.processes, search: search, byCPU: sortByCPU)
+        if resetPosition {
+            sortRequest += 1
+            orderHeld = false
         }
-    }
-    private func refreshStableRows() {
-        let filtered = search.isEmpty ? monitor.processes
-            : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
-        let latest = Dictionary(filtered.map { ($0.pid, $0) }, uniquingKeysWith: { _, newest in newest })
-        let oldIDs = Set(rows.map(\.pid))
-        let retained = rows.compactMap { latest[$0.pid] }
-        let added = filtered.filter { !oldIDs.contains($0.pid) }.sorted { $0.pid < $1.pid }
-        rows = retained + added
     }
     var body: some View {
         Group {
@@ -1596,22 +1598,10 @@ struct ProcessesView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Processes")
-        .onAppear { recomputeRows() }
-        .onDisappear {
-            scrollingProcesses = false
-            processOrderPaused = false
-        }
-        .onChange(of: monitor.processSampleID) { _, _ in
-            if scrollingProcesses { return }
-            if processOrderPaused { refreshStableRows() }
-            else { recomputeRows() }
-        }
-        .onChange(of: scrollingProcesses) { _, active in
-            if active { processOrderPaused = true }
-            else if processOrderPaused { refreshStableRows() }
-        }
-        .onChange(of: search) { _, _ in recomputeRows() }
-        .onChange(of: sortByCPU) { _, _ in processOrderPaused = false; recomputeRows() }
+        .onAppear { recomputeRows(resetPosition: true) }
+        .onChange(of: monitor.processSampleID) { _, _ in recomputeRows() }
+        .onChange(of: search) { _, _ in recomputeRows(resetPosition: true) }
+        .onChange(of: sortByCPU) { _, _ in recomputeRows(resetPosition: true) }
         .alert("Could not quit process", isPresented: Binding(
             get: { quitError != nil }, set: { if !$0 { quitError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -1669,24 +1659,6 @@ struct ProcessesView: View {
         }
     }
 
-    private var compactHeader: some View {
-        HeroHeader(icon: "list.bullet.rectangle.fill", title: "Processes",
-                   subtitle: "Everything running on this Mac, live · top CPU \(monitor.topCPU.first.map { "\($0.name) \(Format.percent1($0.cpuPercent))" } ?? "Unavailable") · top memory \(monitor.topMemory.first.map { "\($0.name) \(Format.bytes($0.memoryBytes))" } ?? "Unavailable")",
-                   value: "\(monitor.processes.count)", valueCaption: "processes",
-                   accent: MP.processes,
-                   chips: [
-                    HeroChip(icon: "cpu",
-                             text: "CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.cpu),
-                    HeroChip(icon: "memorychip",
-                             text: "Memory \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.memory),
-                   ])
-    }
-
-    private var selectedRow: ProcessInfoRow? {
-        guard let selectedPID else { return nil }
-        return monitor.processes.first { $0.pid == selectedPID }
-    }
-
     private var appContent: some View {
         // GeometryReader pins this page to the detail column's actual
         // size. A bare VStack+Table reports a content-sized ideal
@@ -1698,7 +1670,7 @@ struct ProcessesView: View {
         VStack(spacing: 0) {
             // Compact header: the table is the point of this page, so the
             // hero no longer takes a third of the window.
-            compactHeader.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+            ProcessesCompactHeader().padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
             HStack(spacing: 10) {
                 Text("Sort by").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 PillPicker(selection: $sortByCPU, options: [
@@ -1707,29 +1679,25 @@ struct ProcessesView: View {
                 if !search.isEmpty {
                     Button("Clear search") { search = "" }.buttonStyle(.bordered)
                 }
-                if processOrderPaused {
-                    Button("Resume live sorting") {
-                        processOrderPaused = false
-                        recomputeRows()
-                    }
-                    .help("Process values update while row order is held for scrolling")
-                }
                 Spacer()
-                Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 16).padding(.vertical, 8)
-            if let selectedPID {
-                selectedDetail(pid: selectedPID)
+                if orderHeld {
+                    Button("Resume live sorting") { recomputeRows(resetPosition: true) }
+                        .buttonStyle(.link).font(.caption)
+                        .help("Values stay live. Return to the top to sort again.")
+                } else {
+                    Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }.frame(minHeight: 26).padding(.horizontal, 16).padding(.vertical, 8)
+            if let selection {
+                ProcessesSelectedDetail(identity: selection,
+                                        onQuit: { pendingQuit = $0 },
+                                        onClear: { self.selection = nil })
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            // Equatable wrapper: rows only change on the ~10 s process
-            // sample, so the NSTableView is not re-diffed on every
-            // 2 s tick (profiled: table updates + CA commits dominated
-            // Processes-screen CPU).
-            ProcessTable(rows: rows, selectedPID: selectedPID,
-                         onSelect: { selectedPID = $0 }) { pendingQuit = $0 }
-                .equatable()
-                .background(ProcessScrollObserver(isScrolling: $scrollingProcesses))
+            ProcessTable(rows: rows, selection: selection, sortRequest: sortRequest,
+                         onSelect: { selection = $0 }, onQuit: { pendingQuit = $0 },
+                         onHold: { orderHeld = $0 })
                 // The Table must take exactly the leftover height.
                 // Without this it reports a content-sized ideal height
                 // (~1400 pt for ~460 rows), the VStack outgrows the
@@ -1744,41 +1712,6 @@ struct ProcessesView: View {
         .searchable(text: $search, prompt: "Search processes")
     }
 
-    private func selectedDetail(pid: Int32) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            if let row = selectedRow {
-                Image(nsImage: ProcessIconCache.icon(for: row, size: 34))
-                    .frame(width: 34, height: 34)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text("PID \(row.pid) · CPU \(row.cpuPercent.map { Format.percent1($0) } ?? "Unavailable") · Memory \(Format.bytes(row.memoryBytes)) · Threads \(row.threads)\(row.startTime.map { " · Started \(Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened))" } ?? "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button(role: .destructive) { pendingQuit = row } label: {
-                    Label("Quit Process…", systemImage: "xmark.circle")
-                }
-                .buttonStyle(.bordered)
-                .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
-                .help("Quit \(row.name) (asks first)")
-            } else {
-                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
-                Text("Selected process PID \(pid) is no longer running or could not be read.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-            }
-            Button { selectedPID = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Clear selection")
-                .accessibilityLabel("Clear process selection")
-        }
-        .padding(11)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(.primary.opacity(0.08)))
-    }
-
     private var embeddedContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
@@ -1791,53 +1724,68 @@ struct ProcessesView: View {
         }.padding(16)
     }
 
-    private func loadColor(_ row: ProcessInfoRow) -> Color {
-        let cpu = row.cpuPercent ?? 0
-        return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
+}
+
+/// Live header metrics have their own observation scope.
+private struct ProcessesCompactHeader: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        HeroHeader(icon: "list.bullet.rectangle.fill", title: "Processes",
+                   subtitle: "Everything running on this Mac, live · top CPU \(monitor.topCPU.first.map { "\($0.name) \(Format.percent1($0.cpuPercent))" } ?? "Unavailable") · top memory \(monitor.topMemory.first.map { "\($0.name) \(Format.bytes($0.memoryBytes))" } ?? "Unavailable")",
+                   value: "\(monitor.processes.count)", valueCaption: "processes",
+                   accent: MP.processes,
+                   chips: [
+                    HeroChip(icon: "cpu",
+                             text: "CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.cpu),
+                    HeroChip(icon: "memorychip",
+                             text: "Memory \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.memory),
+                   ], stableSubtitle: true)
     }
 }
 
-/// Hold process ordering during a wheel/trackpad gesture, including momentum.
-/// The monitor is local to the app and only observes events inside this table.
-private struct ProcessScrollObserver: NSViewRepresentable {
-    @Binding var isScrolling: Bool
-    func makeCoordinator() -> Coordinator { Coordinator(isScrolling: $isScrolling) }
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        context.coordinator.install(view)
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.isScrolling = $isScrolling
-    }
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        coordinator.stop()
-    }
-    final class Coordinator {
-        var isScrolling: Binding<Bool>
-        private var monitor: Any?
-        private var finish: DispatchWorkItem?
-        init(isScrolling: Binding<Bool>) { self.isScrolling = isScrolling }
-        func install(_ view: NSView) {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak view] event in
-                guard let self, let view, event.window === view.window,
-                      view.bounds.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
-                self.finish?.cancel()
-                if !self.isScrolling.wrappedValue { self.isScrolling.wrappedValue = true }
-                let work = DispatchWorkItem { [weak self] in self?.isScrolling.wrappedValue = false }
-                self.finish = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
-                return event
+/// Selected-process detail as its own view for the same reason: live
+/// values update here without re-rendering the table's parent.
+private struct ProcessesSelectedDetail: View {
+    let identity: ProcessIdentity
+    private var pid: Int32 { identity.pid }
+    let onQuit: (ProcessInfoRow) -> Void
+    let onClear: () -> Void
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if let row = monitor.processes.first(where: { $0.identity == identity }) {
+                Image(nsImage: ProcessIconCache.icon(for: row, size: 34))
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text("PID \(row.pid) · CPU \(row.cpuPercent.map { Format.percent1($0) } ?? "Unavailable") · Memory \(Format.bytes(row.memoryBytes)) · Threads \(row.threads)\(row.startTime.map { " · Started \(Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened))" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button(role: .destructive) { onQuit(row) } label: {
+                    Label("Quit Process…", systemImage: "xmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
+                .help("Quit \(row.name) (asks first)")
+            } else {
+                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                Text("Selected process PID \(pid) is no longer running or could not be read.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
             }
+            Button { onClear() } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Clear selection")
+                .accessibilityLabel("Clear process selection")
         }
-        func stop() {
-            finish?.cancel()
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
+        .padding(11)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(.primary.opacity(0.08)))
     }
 }
-
 
 /// App icon lookup with a small cache: GUI apps get their real icon,
 /// daemons/helpers get a generic gear. Keyed by PID + start time so a
@@ -1845,84 +1793,58 @@ private struct ProcessScrollObserver: NSViewRepresentable {
 @MainActor
 enum ProcessIconCache {
     private static var cache: [String: NSImage] = [:]
+    /// PIDs with no GUI app icon (daemons/helpers): remembering the
+    /// miss avoids an NSRunningApplication lookup on every cell draw
+    /// while scrolling. Keyed by PID + start time like the cache.
+    private static var misses: Set<String> = []
+    private static var generic: [Int: NSImage] = [:]
+
     static func icon(for row: ProcessInfoRow, size: CGFloat = 18) -> NSImage {
         let key = "\(row.pid)-\(row.startTime ?? 0)-\(Int(size))"
         if let cached = cache[key] { return cached }
-        let source = NSRunningApplication(processIdentifier: row.pid)?.icon
-            ?? NSWorkspace.shared.icon(for: .unixExecutable)
+        if misses.contains(key) { return genericIcon(size: size) }
+        guard let source = NSRunningApplication(processIdentifier: row.pid)?.icon else {
+            if misses.count > 4096 { misses.removeAll() }
+            misses.insert(key)
+            return genericIcon(size: size)
+        }
         // Cache a copy at display size so table cells do not repeatedly
         // rescale large app icons during redraws.
         let icon = (source.copy() as? NSImage) ?? source
         icon.size = NSSize(width: size, height: size)
-        if cache.count > 480 { cache.removeAll() }
+        // Evict half, never everything: the old removeAll() at >480
+        // entries (a Mac runs ~700+ processes) thrashed the cache and
+        // re-looked-up icons mid-scroll — visible jitter.
+        if cache.count > 2048 {
+            for stale in Array(cache.keys.prefix(cache.count / 2)) {
+                cache.removeValue(forKey: stale)
+            }
+        }
         cache[key] = icon
         return icon
     }
-}
 
-/// The process table isolated as an Equatable view: SwiftUI skips
-/// re-rendering (and NSTableView re-diffing ~480 rows) while `rows`
-/// and selection are unchanged between process samples. Native Table
-/// columns are resizable; identity is PID, so refresh keeps selection
-/// and scroll position instead of rebuilding the list.
-private struct ProcessTable: View, Equatable {
-    let rows: [ProcessInfoRow]
-    let selectedPID: Int32?
-    let onSelect: (Int32?) -> Void
-    let onQuit: (ProcessInfoRow) -> Void
-    nonisolated static func == (lhs: ProcessTable, rhs: ProcessTable) -> Bool {
-        lhs.rows == rhs.rows && lhs.selectedPID == rhs.selectedPID
+    private static func genericIcon(size: CGFloat) -> NSImage {
+        if let cached = generic[Int(size)] { return cached }
+        let source = NSWorkspace.shared.icon(for: .unixExecutable)
+        let icon = (source.copy() as? NSImage) ?? source
+        icon.size = NSSize(width: size, height: size)
+        generic[Int(size)] = icon
+        return icon
     }
-    var body: some View {
-        Table(rows, selection: Binding(
-            get: { selectedPID.map { Set([$0]) } ?? [] },
-            set: { onSelect($0.first) })) {
-            TableColumn("Name") { row in
-                HStack(spacing: 8) {
-                    Image(nsImage: ProcessIconCache.icon(for: row))
-                        .frame(width: 18, height: 18)
-                    Circle().fill(loadColor(row)).frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(row.name).lineLimit(1)
-                }
-                .help("\(row.name) · PID \(row.pid)")
-            }.width(min: 220, ideal: 340, max: 720)
-            TableColumn("PID") { Text(String($0.pid)).monospacedDigit()
-                .foregroundStyle(.secondary) }.width(min: 56, ideal: 68, max: 110)
-            TableColumn("CPU") { row in
-                HStack(spacing: 8) {
-                    // Fixed-width bar, no GeometryReader: a GeometryReader
-                    // inside a Table cell inflates the table's ideal
-                    // size and re-layouts on every cell redraw.
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.primary.opacity(0.08))
-                        Capsule().fill(MP.processes)
-                            .frame(width: row.cpuPercent.map {
-                                max(56 * CGFloat(min($0 / 100, 1)), $0 > 0 ? 3 : 0)
-                            } ?? 0)
-                    }.frame(width: 56, height: 6)
-                    Text(row.cpuPercent.map { Format.percent1($0) } ?? "Unavailable")
-                        .monospacedDigit().fontWeight(.semibold)
-                }
-            }.width(min: 130, ideal: 150, max: 220)
-            TableColumn("Memory") { Text(Format.bytes($0.memoryBytes)).monospacedDigit() }
-                .width(min: 84, ideal: 104, max: 170)
-            TableColumn("Threads") { Text(String($0.threads)).monospacedDigit()
-                .foregroundStyle(.secondary) }.width(min: 64, ideal: 78, max: 130)
-            TableColumn("") { row in
-                Button(role: .destructive) { onQuit(row) } label: {
-                    Image(systemName: "xmark.circle")
-                }
-                .buttonStyle(.borderless)
-                .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
-                .help("Quit \(row.name) (asks first)")
-                .accessibilityLabel("Quit \(row.name), PID \(row.pid)")
-            }.width(min: 36, ideal: 40, max: 56)
+
+    /// Warm the cache for all rows in small chunks between frames, so
+    /// scrolling into never-seen rows does no icon lookup/copy work.
+    /// Cancelled when a newer sample arrives.
+    static func prewarm(_ rows: [ProcessInfoRow]) async {
+        var index = 0
+        while index < rows.count {
+            if Task.isCancelled { return }
+            let chunk = rows[index..<min(index + 12, rows.count)]
+            for row in chunk { _ = icon(for: row) }
+            index += chunk.count
+            try? await Task.sleep(nanoseconds: 16_000_000)
         }
-    }
-    private func loadColor(_ row: ProcessInfoRow) -> Color {
-        guard let cpu = row.cpuPercent else { return .secondary }
-        return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
     }
 }
 

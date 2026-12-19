@@ -142,8 +142,6 @@ struct MacPulseApp: App {
 }
 
 struct ContentView: View {
-    @Environment(Monitor.self) private var monitor
-    @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var section: AppSection? = .overview
     @AppStorage("hasOnboarded") private var hasOnboarded = false
 
@@ -151,35 +149,21 @@ struct ContentView: View {
         NavigationSplitView {
             List(selection: $section) {
                 Section {
-                    row(.overview)
+                    SidebarRow(section: .overview)
                 }
                 Section("Performance") {
-                    row(.cpu); row(.memory); row(.gpu); row(.processes)
+                    SidebarRow(section: .cpu); SidebarRow(section: .memory); SidebarRow(section: .gpu); SidebarRow(section: .processes)
                 }
                 Section("Hardware") {
-                    row(.sensors); row(.fans); row(.battery); row(.storage); row(.network)
+                    SidebarRow(section: .sensors); SidebarRow(section: .fans); SidebarRow(section: .battery); SidebarRow(section: .storage); SidebarRow(section: .network)
                 }
                 Section {
-                    row(.alerts); row(.system)
+                    SidebarRow(section: .alerts); SidebarRow(section: .system)
                 }
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 232, ideal: 248, max: 290)
-            .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 8) {
-                    Circle().fill(monitor.paused ? Color.orange : Color.green)
-                        .frame(width: 8, height: 8)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(monitor.system.model).font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Text(monitor.paused ? "Monitoring paused" : "Monitoring live")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(10)
-                .background(.regularMaterial)
-            }
+            .safeAreaInset(edge: .bottom) { SidebarFooter() }
         } detail: {
             switch section ?? .overview {
             case .overview: OverviewView(onOpenSection: { name in
@@ -205,12 +189,22 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private func row(_ s: AppSection) -> some View {
-        let value = liveValue(s)
+}
+
+/// One sidebar row as its own view: it reads its live value from
+/// Monitor, so the 2 s tick re-renders only the rows whose value
+/// changed — previously ContentView's body read every metric and
+/// rebuilt the whole split view (detail included) each tick, which
+/// fought table scrolling (v0.7.3).
+private struct SidebarRow: View {
+    let section: AppSection
+    @Environment(Monitor.self) private var monitor
+    @AppStorage("useFahrenheit") private var fahrenheit = false
+    var body: some View {
+        let value = liveValue
         HStack(spacing: 9) {
-            IconChip(icon: s.icon, color: s.color, size: 24)
-            Text(s.rawValue)
+            IconChip(icon: section.icon, color: section.color, size: 24)
+            Text(section.rawValue)
                 .lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: 6)
@@ -219,14 +213,13 @@ struct ContentView: View {
                     .lineLimit(1).fixedSize()
             }
         }
-        .tag(s)
+        .tag(section)
         .padding(.vertical, 1)
-        .help(value.map { "\(s.rawValue) — \($0)" } ?? s.rawValue)
-        .accessibilityLabel(value.map { "\(s.rawValue), \($0)" } ?? s.rawValue)
+        .help(value.map { "\(section.rawValue) — \($0)" } ?? section.rawValue)
+        .accessibilityLabel(value.map { "\(section.rawValue), \($0)" } ?? section.rawValue)
     }
-
-    private func liveValue(_ s: AppSection) -> String? {
-        switch s {
+    private var liveValue: String? {
+        switch section {
         case .cpu: return monitor.cpu.totalPercent.map { Format.percent($0) } ?? "n/a"
         case .memory: return monitor.memory.usedPercent.map { Format.percent($0) } ?? "n/a"
         case .sensors: return monitor.thermal.cpuTemp.map {
@@ -244,6 +237,24 @@ struct ContentView: View {
     }
 }
 
+private struct SidebarFooter: View {
+    @Environment(Monitor.self) private var monitor
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(monitor.paused ? Color.orange : Color.green)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(monitor.system.model).font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Text(monitor.paused ? "Monitoring paused" : "Monitoring live")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(10)
+        .background(.regularMaterial)
+    }
+}
 
 struct OnboardingView: View {
     var done: () -> Void
@@ -294,7 +305,7 @@ struct SettingsView: View {
     @AppStorage("historyRetentionHours") private var retentionHours = 24.0
     @AppStorage("dashboardDensity") private var dashboardDensity = "comfortable"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin: Bool?
     @State private var tab: Int
     @State private var confirmReset = false
 
@@ -474,14 +485,27 @@ struct SettingsView: View {
                 }
             }
             section("General", "gearshape.fill", .gray) {
-                toggleRow("Launch at login", "power", .green, $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
+                // Reading ServiceManagement can block on an XPC reply. Only
+                // query it when General opens. Initial reads must never register.
+                toggleRow("Launch at login", "power", .green, Binding(
+                    get: { launchAtLogin ?? false },
+                    set: { enabled in
                         do {
                             if enabled { try SMAppService.mainApp.register() }
                             else { try SMAppService.mainApp.unregister() }
+                            launchAtLogin = enabled
                         } catch {
                             launchAtLogin = SMAppService.mainApp.status == .enabled
                         }
+                    }))
+                    .disabled(launchAtLogin == nil)
+                    .task {
+                        if embedded { return }
+                        launchAtLogin = nil
+                        let enabled = await Task.detached(priority: .utility) {
+                            SMAppService.mainApp.status == .enabled
+                        }.value
+                        if !Task.isCancelled { launchAtLogin = enabled }
                     }
                 Divider().opacity(0.45)
                 Button(role: .destructive) { confirmReset = true } label: {

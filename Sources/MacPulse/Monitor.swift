@@ -172,7 +172,10 @@ final class Monitor {
             Task { @MainActor in self?.sample() }
         }
         t.tolerance = refreshInterval * 0.2
-        RunLoop.main.add(t, forMode: .common)
+        // .default, not .common: ticks pause during menu tracking and
+        // window-resize drags instead of competing with them on the
+        // main thread, then resume (v0.7.3 scroll smoothness).
+        RunLoop.main.add(t, forMode: .default)
         timer = t
     }
     func setPaused(_ value: Bool) {
