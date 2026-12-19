@@ -85,7 +85,11 @@ final class SMC {
         request[42] = 6 // SMC_CMD_WRITE_BYTES
         for i in 28...36 { request[i] = info[i] }
         for (i, b) in bytes.enumerated() { request[48 + i] = b }
-        guard let out = call(request) else { return false }
+        guard let out = call(request) else {
+            log("SMC write \(key)=\(value) type=\(type) size=\(size): IOConnectCall failed")
+            return false
+        }
+        log("SMC write \(key)=\(value) type=\(type) size=\(size) bytes=\(bytes.map { String(format: "%02x", $0) }.joined()) result=\(out[40]) status=\(out[41]) data8=\(out[42])")
         return out[40] == 0
     }
 
@@ -147,6 +151,7 @@ final class FanController {
     private let smc = SMC()
     private let lock = NSLock()
     private(set) var manualFans: Set<Int> = []
+    private var manualTargets: [Int: Double] = [:]
     private var lastHeartbeat: Date?
     weak var ownerConnection: NSXPCConnection?
 
@@ -188,21 +193,28 @@ final class FanController {
         guard FanControlLogic.mayEnableManual(cpuTempCelsius: temp) else {
             return (false, "Refused: CPU temperature \(temp.map { "\(Int($0))°C" } ?? "unknown") — automatic thermal protection stays in charge")
         }
-        // Manual mode first, then target; verify both by reading back.
-        guard smc.write("F\(index)Md", value: 1) else {
-            return (false, "SMC rejected manual-mode write for fan \(index + 1)")
+        // T2 Macs (e.g. MacBookPro16,1) silently ignore a lone manual-mode
+        // write: Macs Fan Control's working sequence writes the target
+        // first, then manual mode, and re-asserts mode repeatedly. Do the
+        // same, verifying by read-back after each attempt.
+        var modeBack: Int?
+        var targetBack: Double?
+        for attempt in 1...6 {
+            _ = smc.write("F\(index)Tg", value: clamped)
+            _ = smc.write("F\(index)Md", value: 1)
+            Thread.sleep(forTimeInterval: 0.5)
+            modeBack = smc.double("F\(index)Md").map { Int($0) }
+            targetBack = smc.double("F\(index)Tg")
+            log("fan \(index) attempt \(attempt): mode=\(modeBack.map(String.init) ?? "?") target=\(targetBack.map { "\(Int($0))" } ?? "?")")
+            if modeBack == 1, let targetBack, abs(targetBack - clamped) < 1 { break }
+            Thread.sleep(forTimeInterval: 0.5)
         }
-        guard smc.write("F\(index)Tg", value: clamped) else {
-            _ = smc.write("F\(index)Md", value: 0)
-            return (false, "SMC rejected target write for fan \(index + 1); restored automatic")
-        }
-        let modeBack = smc.double("F\(index)Md").map { Int($0) }
-        let targetBack = smc.double("F\(index)Tg")
         guard modeBack == 1, let targetBack, abs(targetBack - clamped) < 1 else {
             _ = smc.write("F\(index)Md", value: 0)
             return (false, "Verification failed for fan \(index + 1) (mode=\(modeBack.map(String.init) ?? "?"), target=\(targetBack.map { "\(Int($0))" } ?? "?")); restored automatic")
         }
         manualFans.insert(index)
+        manualTargets[index] = clamped
         lastHeartbeat = Date()
         log("fan \(index) manual target \(Int(clamped)) RPM verified (requested \(Int(rpm)), range \(Int(minRPM))-\(Int(maxRPM)), cpuTemp \(temp.map { "\(Int($0))" } ?? "?")C)")
         return (true, "Fan \(index + 1) manual at \(Int(clamped)) RPM (verified mode=1 target=\(Int(targetBack)))")
@@ -220,6 +232,7 @@ final class FanController {
             if smc.double("F\(i)Md").map({ Int($0) }) != 0 { ok = false }
         }
         manualFans.removeAll()
+        manualTargets.removeAll()
         lastHeartbeat = nil
         ownerConnection = nil
         log("returned to automatic (\(reason)) ok=\(ok) \(statusTextLocked())")
@@ -240,6 +253,23 @@ final class FanController {
     func heartbeat() {
         lock.lock(); defer { lock.unlock() }
         lastHeartbeat = Date()
+        // thermalmonitord may reclaim manual mode; re-assert while the
+        // client is alive, unless temperature says stop.
+        guard !manualTargets.isEmpty else { return }
+        guard FanControlLogic.mayEnableManual(cpuTempCelsius: cpuTemperature()) else {
+            log("heartbeat: temperature critical/unknown, restoring automatic")
+            // Inline restore (lock already held).
+            for i in 0..<fanCount() { _ = smc.write("F\(i)Md", value: 0) }
+            manualFans.removeAll(); manualTargets.removeAll(); lastHeartbeat = nil
+            return
+        }
+        for (index, target) in manualTargets {
+            if smc.double("F\(index)Md").map({ Int($0) }) != 1 {
+                _ = smc.write("F\(index)Tg", value: target)
+                _ = smc.write("F\(index)Md", value: 1)
+                log("heartbeat: re-asserted fan \(index) manual target \(Int(target))")
+            }
+        }
     }
 
     /// Called by the watchdog timer and on client disconnect.
