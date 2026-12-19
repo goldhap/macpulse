@@ -113,7 +113,7 @@ Monitoring needs **no administrator privileges and no permission prompts**.
 ### Run the tests
 
 ```bash
-swift test                # 29 unit tests: formatting, history, alerts,
+swift test                # 36 unit tests: formatting, history, alerts,
                           # network counters, fan-control validation, …
 ```
 
