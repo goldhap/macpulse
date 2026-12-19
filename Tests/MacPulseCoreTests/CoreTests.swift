@@ -278,3 +278,21 @@ final class ProcessQuitTests: XCTestCase {
         XCTAssertEqual(ProcessQuit.quit(pid: pid, expectedStart: start), .alreadyExited)
     }
 }
+
+final class FanPresetTests: XCTestCase {
+    func testPresetRPMWithinRange() {
+        XCTAssertEqual(FanPreset.quiet.rpm(min: 1836, max: 5616), 1836)
+        XCTAssertEqual(FanPreset.max.rpm(min: 1836, max: 5616), 5616)
+        let b = FanPreset.balanced.rpm(min: 1700, max: 5200)
+        XCTAssertTrue(b > 1700 && b < 5200)
+        XCTAssertEqual(FanPreset.performance.rpm(min: 2000, max: 2000), 2000)
+    }
+    func testSuggestion() {
+        XCTAssertNil(FanSuggestion.preset(cpuTempCelsius: nil))
+        XCTAssertNil(FanSuggestion.preset(cpuTempCelsius: 45))
+        XCTAssertEqual(FanSuggestion.preset(cpuTempCelsius: 65), .balanced)
+        XCTAssertEqual(FanSuggestion.preset(cpuTempCelsius: 80), .performance)
+        XCTAssertEqual(FanSuggestion.preset(cpuTempCelsius: 90), .max)
+        XCTAssertNil(FanSuggestion.preset(cpuTempCelsius: 100))
+    }
+}

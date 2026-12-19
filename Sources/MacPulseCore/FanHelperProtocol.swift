@@ -66,3 +66,66 @@ public enum FanHelperPeerLogic {
         identifier == FanHelperConstants.appBundleIdentifier
     }
 }
+
+// MARK: - Presets + temperature suggestion (pure, unit-tested)
+
+/// Fan presets as a fraction of each fan's own reported [min, max] range,
+/// so the same preset is safe on any Mac. The helper still clamps.
+public enum FanPreset: String, CaseIterable, Sendable {
+    case quiet, balanced, performance, max
+    public var title: String {
+        switch self {
+        case .quiet: return "Quiet"
+        case .balanced: return "Balanced"
+        case .performance: return "Performance"
+        case .max: return "Max"
+        }
+    }
+    public var fraction: Double {
+        switch self {
+        case .quiet: return 0
+        case .balanced: return 0.35
+        case .performance: return 0.65
+        case .max: return 1
+        }
+    }
+    public var detail: String {
+        switch self {
+        case .quiet: return "Minimum speed"
+        case .balanced: return "Everyday cooling"
+        case .performance: return "Heavy work"
+        case .max: return "Full speed, loud"
+        }
+    }
+    public func rpm(min mn: Double, max mx: Double) -> Double {
+        guard mx > mn else { return mn }
+        let stepped = mn + (fraction * (mx - mn) / 50).rounded() * 50
+        return Swift.min(Swift.max(stepped, mn), mx)
+    }
+}
+
+public enum FanSuggestion {
+    /// Temperature-aware suggestion. nil = stay automatic (cool, or
+    /// temperature unknown/critical where manual is refused anyway).
+    public static func preset(cpuTempCelsius: Double?) -> FanPreset? {
+        guard let t = cpuTempCelsius, t < 100 else { return nil }
+        switch t {
+        case ..<60: return nil
+        case ..<75: return .balanced
+        case ..<85: return .performance
+        default: return .max
+        }
+    }
+    public static func message(cpuTempCelsius: Double?) -> String {
+        guard let t = cpuTempCelsius else {
+            return "CPU temperature unavailable — manual mode is refused until it can be read."
+        }
+        if t >= 100 {
+            return "CPU is at \(Int(t)) °C — manual mode is refused at critical temperature; macOS stays in control."
+        }
+        if let p = preset(cpuTempCelsius: t) {
+            return "CPU is \(Int(t)) °C — \(p.title) is a good match right now."
+        }
+        return "CPU is \(Int(t)) °C — cool enough that Automatic is the best choice."
+    }
+}

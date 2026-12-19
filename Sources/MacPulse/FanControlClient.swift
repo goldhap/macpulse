@@ -105,6 +105,37 @@ final class FanControlClient: ObservableObject {
         }
     }
 
+    /// Apply targets to several fans one after another (preset / Apply
+    /// All). Stops at the first failure and reports it; fans already set
+    /// stay manual until Return to Automatic, which the UI offers.
+    func setFans(_ targets: [(index: Int, rpm: Double)]) {
+        guard let proxy = proxy() else { lastMessage = "Helper not reachable"; return }
+        guard !targets.isEmpty else { return }
+        busy = true
+        func next(_ i: Int) {
+            guard i < targets.count else {
+                busy = false
+                lastMessage = "Manual fan control applied to \(targets.count) fan\(targets.count == 1 ? "" : "s")."
+                startHeartbeat()
+                refreshStatus()
+                return
+            }
+            proxy.setFan(index: targets[i].index, rpm: targets[i].rpm) { [weak self] ok, message in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if ok {
+                        next(i + 1)
+                    } else {
+                        self.busy = false
+                        self.lastMessage = message
+                        self.refreshStatus()
+                    }
+                }
+            }
+        }
+        next(0)
+    }
+
     func returnToAutomatic() {
         guard let proxy = proxy() else { lastMessage = "Helper not reachable"; return }
         busy = true

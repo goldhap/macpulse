@@ -232,3 +232,16 @@ untested; dark mode uses only semantic system colors by construction.
 - **Concurrency**: strict-concurrency build is warning-free (SMART and
   notification flows restructured, `Sendable` conformances added, fan
   helper globals annotated). 26 unit tests.
+
+## v0.6.0 fan control UX (2026-12-19)
+
+Sensors & Fans fan control redesigned: clear Automatic/Manual mode
+selector (choosing Manual only reveals controls — nothing changes until
+Apply + confirmation), Quiet/Balanced/Performance/Max presets (fractions
+of each fan's own reported range), temperature-aware suggestion with
+one-tap use, per-fan sliders showing live RPM, target, % of range and
+delta vs now, Apply-to-all-fans with a confirmation listing every
+target, and a prominent Return to Automatic whenever manual mode is
+active. Helper status banner shows the real mode at a glance. Safety
+unchanged: helper clamps to min/max, refuses manual at unknown/≥100 °C,
+watchdog restores automatic on quit/crash/sleep.

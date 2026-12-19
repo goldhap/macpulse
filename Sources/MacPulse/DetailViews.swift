@@ -889,12 +889,19 @@ struct BatteryView: View {
 
 struct SensorsView: View {
     var embedded = false
+    init(embedded: Bool = false, initialManual: Bool = false) {
+        self.embedded = embedded
+        _modeChoice = State(initialValue: initialManual ? .manual : .automatic)
+        _selectedPreset = State(initialValue: initialManual ? .balanced : nil)
+    }
     @EnvironmentObject var monitor: Monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var confirmInstall = false
     @State private var confirmUninstall = false
-    @State private var pendingManual: (fan: Int, rpm: Double)? = nil
     @State private var targetRPM: [Int: Double] = [:]
+    @State private var modeChoice: FanModeChoice = .automatic
+    @State private var selectedPreset: FanPreset? = nil
+    @State private var confirmApply = false
 
     var body: some View {
         DetailPage(embedded: embedded, title: "Sensors & Fans") {
@@ -1044,9 +1051,13 @@ struct SensorsView: View {
         }
     }
 
+    // MARK: Fan control (mode selector + presets + per-fan sliders)
+
+    private enum FanModeChoice { case automatic, manual }
+
     private var fanControlCard: some View {
         let client = monitor.fanClient
-        return Card(title: "Manual fan control", icon: "fan.badge.minus", accent: MP.fan,
+        return Card(title: "Fan control", icon: "fan.fill", accent: MP.fan,
                     health: client.manualActive ? .elevated
                         : client.isInstalled ? .normal : .unavailable) {
             switch client.state {
@@ -1054,68 +1065,68 @@ struct SensorsView: View {
                 Label("Checking fan helper…", systemImage: "hourglass")
                     .font(.callout.weight(.medium))
             case .notInstalled, .error:
-                Label("Helper not installed — fans are automatic (macOS)",
-                      systemImage: "lock.shield").font(.callout.weight(.medium))
-                Text("Changing fan speeds needs a small privileged helper daemon running as root; MacPulse itself cannot write to the SMC (verified on this Mac). Installing it asks for your admin password in macOS's own dialog — MacPulse never sees it. The helper only sets fan speeds within each fan's reported min/max, refuses manual mode at critical temperatures, and restores automatic control when MacPulse quits, crashes, or the Mac sleeps.")
+                fanStatusBanner(manual: false,
+                                text: "Automatic — macOS controls the fans",
+                                sub: "Helper not installed, so manual control is unavailable.")
+                Text("Changing fan speeds needs a small privileged helper daemon running as root; MacPulse itself cannot write to the SMC (verified on this Mac). Installing asks for your admin password in macOS's own dialog — MacPulse never sees it. The helper only sets speeds within each fan's reported min/max, refuses manual mode at critical temperatures, and restores automatic control when MacPulse quits, crashes, or the Mac sleeps.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Install Fan Helper…") { confirmInstall = true }
                     .buttonStyle(.borderedProminent).disabled(client.busy)
-            case .installed(let manual, let status):
+            case .installed(let manual, _):
+                fanStatusBanner(manual: manual,
+                                text: manual ? "Manual — you control the fans"
+                                             : "Automatic — macOS controls the fans",
+                                sub: manual ? "macOS will not adjust speeds until you return to Automatic."
+                                            : "Helper installed and verified. Pick Manual below to take over.")
+                modeSelector(manualActive: manual)
+                if modeChoice == .manual {
+                    suggestionBanner
+                    presetGrid
+                    ForEach(monitor.thermal.fans) { fan in fanSlider(fan) }
+                    applyBar(manualActive: manual)
+                }
                 if manual {
-                    Label("Manual control ACTIVE — macOS automatic control is overridden",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout.weight(.semibold)).foregroundStyle(.orange)
-                    Button("Return to Automatic") { client.returnToAutomatic() }
-                        .buttonStyle(.borderedProminent).disabled(client.busy)
-                } else {
-                    Label("Helper installed — fans are automatic (macOS)",
-                          systemImage: "checkmark.shield").font(.callout.weight(.medium))
-                }
-                Text(status).font(.caption.monospaced()).foregroundStyle(.secondary)
-                ForEach(monitor.thermal.fans) { fan in
-                    if let mn = fan.minRPM, let mx = fan.maxRPM, mx > mn {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 12) {
-                                Text("Fan \(fan.index + 1)").font(.callout.weight(.semibold))
-                                    .frame(width: 52, alignment: .leading)
-                                Image(systemName: "fan").foregroundStyle(.secondary)
-                                Slider(value: Binding(
-                                    get: { targetRPM[fan.index] ?? fan.targetRPM ?? mn },
-                                    set: { targetRPM[fan.index] = $0 }),
-                                       in: mn...mx, step: 50)
-                                Image(systemName: "fan.fill").foregroundStyle(MP.fan)
-                                Text("\(Int(targetRPM[fan.index] ?? fan.targetRPM ?? mn)) RPM")
-                                    .font(.callout.weight(.bold).monospacedDigit())
-                                    .frame(width: 92, alignment: .trailing)
-                                Button("Set") {
-                                    pendingManual = (fan.index,
-                                                     targetRPM[fan.index] ?? fan.targetRPM ?? mn)
-                                }.buttonStyle(.bordered).disabled(client.busy)
-                            }
-                            Text("Range \(Int(mn))–\(Int(mx)) RPM (fan's own reported limits; the helper clamps to this)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(12)
-                        .background(.primary.opacity(0.035),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button {
+                        client.returnToAutomatic()
+                        modeChoice = .automatic
+                        selectedPreset = nil
+                    } label: {
+                        Label("Return to Automatic", systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.callout.weight(.bold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 4)
                     }
-                }
-                Text("Manual mode is refused if CPU temperature is unknown or ≥100 °C. Quitting MacPulse, a crash, or sleep restores automatic control.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Uninstall Fan Helper…", role: .destructive) { confirmUninstall = true }
+                    .buttonStyle(.borderedProminent).tint(.orange)
                     .disabled(client.busy)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "shield.checkered").foregroundStyle(.green)
+                    Text("Safety: speeds clamp to each fan's own min/max · manual refused if CPU temp unknown or ≥100 °C · quitting, crashing or sleeping restores Automatic.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Uninstall helper…") { confirmUninstall = true }
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(.red)
+                        .disabled(client.busy)
+                }
             }
             if let message = client.lastMessage {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
         }
-        .onAppear { client.refreshStatus() }
+        .onAppear {
+            client.refreshStatus()
+            syncDraftFromFans()
+            if let selectedPreset { applyPreset(selectedPreset) }
+            if client.manualActive { modeChoice = .manual }
+        }
+        .onChange(of: client.manualActive) { _, manual in
+            if manual { modeChoice = .manual }
+        }
         .confirmationDialog("Install the MacPulse fan helper?",
                             isPresented: $confirmInstall) {
             Button("Install Helper") { client.installHelper() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("macOS will ask for your admin password next. This installs a background daemon (com.prem.macpulse.fanhelper) that runs as root and can set fan speeds when MacPulse asks. It does nothing else, accepts commands only from MacPulse, and can be removed any time with Uninstall Fan Helper.")
+            Text("macOS will ask for your admin password next. This installs a background daemon (com.prem.macpulse.fanhelper) that runs as root and can set fan speeds when MacPulse asks. It does nothing else, accepts commands only from MacPulse, and can be removed any time with Uninstall helper.")
         }
         .confirmationDialog("Uninstall the MacPulse fan helper?",
                             isPresented: $confirmUninstall) {
@@ -1125,17 +1136,262 @@ struct SensorsView: View {
             Text("Fans return to automatic control and the helper daemon is removed. macOS will ask for your admin password.")
         }
         .confirmationDialog("Enable manual fan control?",
-                            isPresented: Binding(get: { pendingManual != nil },
-                                                 set: { if !$0 { pendingManual = nil } })) {
-            Button("Set Fan Manually") {
-                if let pending = pendingManual {
-                    client.setFan(index: pending.fan, rpm: pending.rpm)
-                }
-                pendingManual = nil
+                            isPresented: $confirmApply) {
+            Button("Apply Manual Speeds") {
+                client.setFans(draftTargets)
             }
-            Button("Cancel", role: .cancel) { pendingManual = nil }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Fan \((pendingManual?.fan ?? 0) + 1) will run at \(Int(pendingManual?.rpm ?? 0)) RPM and macOS will no longer adjust it automatically while manual mode is active. Higher speeds are louder and use more power; lower speeds let the Mac run hotter. Use Return to Automatic to hand control back — quitting MacPulse or sleeping the Mac also restores automatic.")
+            Text(applySummary + "\n\nmacOS will no longer adjust the fans automatically while manual mode is active. Higher speeds are louder and use more power; lower speeds let the Mac run hotter. Return to Automatic hands control back — quitting MacPulse or sleeping the Mac also restores automatic.")
+        }
+    }
+
+    private func fanStatusBanner(manual: Bool, text: String, sub: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: manual ? "hand.raised.fill" : "checkmark.shield.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(manual ? .orange : .green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).font(.headline)
+                Text(sub).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(manual ? "MANUAL" : "AUTOMATIC")
+                .font(.caption2.weight(.heavy))
+                .foregroundStyle(manual ? .orange : .green)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background((manual ? Color.orange : Color.green).opacity(0.14), in: Capsule())
+        }
+        .padding(12)
+        .background((manual ? Color.orange : Color.green).opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder((manual ? Color.orange : Color.green).opacity(0.2)))
+    }
+
+    private func modeSelector(manualActive: Bool) -> some View {
+        HStack(spacing: 10) {
+            modeOption(.automatic, icon: "sparkles", title: "Automatic",
+                       detail: "macOS decides — recommended",
+                       manualActive: manualActive)
+            modeOption(.manual, icon: "slider.horizontal.3", title: "Manual",
+                       detail: "Presets + per-fan speeds",
+                       manualActive: manualActive)
+        }
+    }
+
+    private func modeOption(_ mode: FanModeChoice, icon: String, title: String,
+                            detail: String, manualActive: Bool) -> some View {
+        let selected = modeChoice == mode
+        return Button {
+            if mode == .automatic {
+                if manualActive { monitor.fanClient.returnToAutomatic() }
+                modeChoice = .automatic
+                selectedPreset = nil
+            } else {
+                modeChoice = .manual
+                syncDraftFromFans()
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(selected ? .white : MP.fan)
+                    .frame(width: 36, height: 36)
+                    .background(selected ? MP.fan : MP.fan.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout.weight(.bold))
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? MP.fan : .secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? MP.fan.opacity(0.1) : Color.primary.opacity(0.03),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(selected ? MP.fan.opacity(0.55) : Color.primary.opacity(0.08),
+                              lineWidth: selected ? 1.5 : 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title) fan mode\(selected ? ", selected" : "")")
+    }
+
+    private var suggestionBanner: some View {
+        let temp = monitor.thermal.cpuTemp
+        let suggested = FanSuggestion.preset(cpuTempCelsius: temp)
+        return HStack(spacing: 10) {
+            Image(systemName: "thermometer.medium")
+                .foregroundStyle(MP.sensors)
+            Text(FanSuggestion.message(cpuTempCelsius: temp))
+                .font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            if let suggested {
+                Button("Use \(suggested.title)") { applyPreset(suggested) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(MP.sensors.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var presetGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+            ForEach(FanPreset.allCases, id: \.self) { preset in
+                let selected = selectedPreset == preset
+                Button { applyPreset(preset) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: presetIcon(preset))
+                                .foregroundStyle(selected ? .white : MP.fan)
+                            Text(preset.title).font(.callout.weight(.bold))
+                                .foregroundStyle(selected ? .white : .primary)
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark").font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        Text(preset.detail).font(.caption)
+                            .foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
+                        Text(presetRPMText(preset)).font(.caption2.monospacedDigit())
+                            .foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(selected
+                        ? AnyShapeStyle(LinearGradient(colors: [MP.fan, MP.fan.opacity(0.7)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(Color.primary.opacity(0.035)),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(selected ? MP.fan : Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(preset.title) preset, \(preset.detail)")
+            }
+        }
+    }
+
+    private func presetIcon(_ preset: FanPreset) -> String {
+        switch preset {
+        case .quiet: return "speaker.slash.fill"
+        case .balanced: return "scalemass.fill"
+        case .performance: return "bolt.fill"
+        case .max: return "wind"
+        }
+    }
+
+    private func presetRPMText(_ preset: FanPreset) -> String {
+        let parts = monitor.thermal.fans.compactMap { fan -> String? in
+            guard let mn = fan.minRPM, let mx = fan.maxRPM else { return nil }
+            return "\(Int(preset.rpm(min: mn, max: mx)))"
+        }
+        return parts.isEmpty ? "—" : parts.joined(separator: " / ") + " RPM"
+    }
+
+    private func applyPreset(_ preset: FanPreset) {
+        selectedPreset = preset
+        for fan in monitor.thermal.fans {
+            if let mn = fan.minRPM, let mx = fan.maxRPM {
+                targetRPM[fan.index] = preset.rpm(min: mn, max: mx)
+            }
+        }
+    }
+
+    private func fanSlider(_ fan: FanReading) -> some View {
+        Group {
+            if let mn = fan.minRPM, let mx = fan.maxRPM, mx > mn {
+                let draft = targetRPM[fan.index] ?? fan.targetRPM ?? fan.rpm ?? mn
+                let pct = (draft - mn) / (mx - mn) * 100
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Label("Fan \(fan.index + 1)", systemImage: "fan.fill")
+                            .font(.callout.weight(.bold)).foregroundStyle(MP.fan)
+                        Text("now \(fan.rpm.map { "\(Int($0))" } ?? "—") RPM")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(draft))")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit().foregroundStyle(MP.fan)
+                        Text("RPM target · \(Int(pct))%")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Image(systemName: "fan").font(.caption).foregroundStyle(.secondary)
+                        Slider(value: Binding(
+                            get: { targetRPM[fan.index] ?? fan.targetRPM ?? fan.rpm ?? mn },
+                            set: { targetRPM[fan.index] = $0; selectedPreset = nil }),
+                               in: mn...mx, step: 50)
+                        .tint(MP.fan)
+                        Image(systemName: "fan.fill").foregroundStyle(MP.fan)
+                    }
+                    HStack {
+                        Text("Quiet \(Int(mn))").font(.caption2).foregroundStyle(.secondary)
+                        Spacer()
+                        if let rpm = fan.rpm {
+                            let delta = Int(draft - rpm)
+                            Text(delta == 0 ? "same as now"
+                                 : delta > 0 ? "+\(delta) RPM vs now" : "\(delta) RPM vs now")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(delta > 0 ? .orange : .secondary)
+                        }
+                        Spacer()
+                        Text("Max \(Int(mx))").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Fan \(fan.index + 1) target \(Int(draft)) RPM, now \(fan.rpm.map { "\(Int($0))" } ?? "unknown") RPM")
+            }
+        }
+    }
+
+    private var draftTargets: [(index: Int, rpm: Double)] {
+        monitor.thermal.fans.compactMap { fan in
+            guard let mn = fan.minRPM, let mx = fan.maxRPM, mx > mn else { return nil }
+            let rpm = min(max(targetRPM[fan.index] ?? fan.targetRPM ?? fan.rpm ?? mn, mn), mx)
+            return (fan.index, rpm)
+        }
+    }
+
+    private var applySummary: String {
+        draftTargets.map { "Fan \($0.index + 1): \(Int($0.rpm)) RPM" }
+            .joined(separator: "\n")
+            + (selectedPreset.map { "\nPreset: \($0.title)" } ?? "\nCustom speeds")
+    }
+
+    private func applyBar(manualActive: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text(selectedPreset.map { "\($0.title) preset selected" } ?? "Custom speeds")
+                .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                syncDraftFromFans()
+                selectedPreset = nil
+            } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
+                .buttonStyle(.bordered)
+            Button {
+                confirmApply = true
+            } label: {
+                Label(manualActive ? "Update Manual Speeds" : "Apply Manual Speeds",
+                      systemImage: "fan.fill")
+                    .font(.callout.weight(.bold)).padding(.vertical, 2)
+            }
+            .buttonStyle(.borderedProminent).tint(MP.fan)
+            .disabled(monitor.fanClient.busy || draftTargets.isEmpty)
+        }
+    }
+
+    private func syncDraftFromFans() {
+        for fan in monitor.thermal.fans where targetRPM[fan.index] == nil {
+            targetRPM[fan.index] = fan.targetRPM ?? fan.rpm ?? fan.minRPM
         }
     }
 }
