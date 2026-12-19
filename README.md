@@ -92,3 +92,24 @@ never as zero or a guess. History gaps are not interpolated.
 - Per-process network usage not shown (needs reliable privileged accounting).
 - Dashboard card reorder is show/hide only; drag-reorder is planned.
 - History is in-memory (last ~4 minutes at 2 s); persistence is Phase 3.
+
+## Verification (2026-12-19, MacBookPro16,1 Intel, macOS 26.5.2)
+
+`MacPulse --dump-metrics` prints two collector samples 2 s apart as plain
+text (no GUI) for cross-checking against system tools:
+
+```bash
+dist/MacPulse.app/Contents/MacOS/MacPulse --dump-metrics
+top -l 2 -n 0; vm_stat; pmset -g batt; df -k /
+```
+
+Checked that day: CPU total and load average matched `top`; memory
+used+ cached + free summed exactly to total RAM (Activity Monitor
+definition: app + wired + compressed; `top` PhysMem counts cache
+differently); battery %/charging/time-remaining matched `pmset`, cycle
+count and health (max/design capacity) matched `ioreg AppleSmartBattery`;
+volume total matched `df` exactly, free uses
+`volumeAvailableCapacityForImportantUsage` (includes purgeable space, so
+it reads slightly higher than `df` Available). Unit tests: 6 passed.
+Idle cost: menu-bar-only ~0.2–0.5% CPU, ~55 MB footprint; window open
+~2.2% CPU, ~63 MB footprint (RSS ~102 MB) on that Intel Mac.

@@ -2,7 +2,7 @@ import SwiftUI
 import ServiceManagement
 import MacPulseCore
 
-enum Section: String, CaseIterable, Identifiable {
+enum AppSection: String, CaseIterable, Identifiable {
     case overview = "Overview", cpu = "CPU", memory = "Memory", storage = "Storage"
     case network = "Network", battery = "Battery", processes = "Processes", system = "System"
     var id: String { rawValue }
@@ -22,6 +22,9 @@ enum Section: String, CaseIterable, Identifiable {
 
 @main
 struct MacPulseApp: App {
+    init() {
+        if CommandLine.arguments.contains("--dump-metrics") { dumpMetricsAndExit() }
+    }
     @StateObject private var monitor = Monitor()
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("menuShowCPU") private var menuShowCPU = true
@@ -71,12 +74,12 @@ struct MacPulseApp: App {
 
 struct ContentView: View {
     @EnvironmentObject var monitor: Monitor
-    @State private var section: Section? = .overview
+    @State private var section: AppSection? = .overview
     @AppStorage("hasOnboarded") private var hasOnboarded = false
 
     var body: some View {
         NavigationSplitView {
-            List(Section.allCases, selection: $section) { s in
+            List(AppSection.allCases, selection: $section) { s in
                 Label(s.rawValue, systemImage: s.icon).tag(s)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)

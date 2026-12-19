@@ -69,7 +69,7 @@ final class Monitor: ObservableObject {
             volumes = sampleVolumes()
             system.uptime = ProcessInfo.processInfo.systemUptime
         }
-        if tick % 2 == 1 {
+        if tick % 5 == 1 {
             processes = processCollector.sample()
         }
         lastUpdated = Date()

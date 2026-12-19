@@ -158,11 +158,12 @@ func sampleMemory() -> MemorySnapshot {
         let page = UInt64(vm_kernel_page_size)
         let appPages = stats.internal_page_count > stats.purgeable_count
             ? stats.internal_page_count - stats.purgeable_count : 0
-        snap.app = appPages * page
+        snap.app = UInt64(appPages) * page
         snap.wired = UInt64(stats.wire_count) * page
         snap.compressed = UInt64(stats.compressor_page_count) * page
         snap.cached = (UInt64(stats.external_page_count) + UInt64(stats.purgeable_count)) * page
-        snap.free = UInt64(stats.free_count) * page
+        // free_count includes speculative pages, which are also in cached (external) — subtract to avoid double-counting.
+        snap.free = UInt64(stats.free_count > stats.speculative_count ? stats.free_count - stats.speculative_count : 0) * page
         snap.used = (snap.app ?? 0) + (snap.wired ?? 0) + (snap.compressed ?? 0)
     }
     // Swap via vm.swapusage (xsw_usage)
@@ -354,4 +355,29 @@ func sampleSystem() -> SystemSnapshot {
     s.uptime = ProcessInfo.processInfo.systemUptime
     s.hostname = ProcessInfo.processInfo.hostName
     return s
+}
+
+// MARK: - CLI verification dump (`MacPulse --dump-metrics`)
+/// Prints two samples 2s apart as plain text and exits. Used to cross-check
+/// collector values against top/vm_stat/pmset/df. No GUI is shown.
+func dumpMetricsAndExit() -> Never {
+    let cpuC = CPUCollector(); let netC = NetworkCollector(); let procC = ProcessCollector()
+    _ = cpuC.sample(); _ = netC.sample(); _ = procC.sample()
+    Thread.sleep(forTimeInterval: 2)
+    let cpu = cpuC.sample(); let mem = sampleMemory(); let bat = sampleBattery()
+    let vols = sampleVolumes(); let net = netC.sample(); let procs = procC.sample()
+    let sys = sampleSystem()
+    func d(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "nil" }
+    func u(_ v: UInt64?) -> String { v.map(String.init) ?? "nil" }
+    print("model=\(sys.model) cpuName=\(sys.cpuName) cores=\(sys.cores) ramBytes=\(sys.memoryTotal) os=\(sys.osVersion) uptimeSec=\(Int(sys.uptime))")
+    print("cpuTotalPercent=\(d(cpu.totalPercent)) perCore=\(cpu.perCorePercent.map { String(format: "%.1f", $0) }.joined(separator: ",")) load=\(cpu.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: ","))")
+    print("memTotal=\(mem.total) memUsed=\(u(mem.used)) memApp=\(u(mem.app)) memWired=\(u(mem.wired)) memCompressed=\(u(mem.compressed)) memCached=\(u(mem.cached)) memFree=\(u(mem.free)) swapUsed=\(u(mem.swapUsed)) swapTotal=\(u(mem.swapTotal)) pressure=\(mem.pressureLevel)")
+    print("batteryPresent=\(bat.present) batteryPercent=\(d(bat.percent)) charging=\(bat.isCharging) onAC=\(bat.onAC) minutesRemaining=\(bat.minutesRemaining.map(String.init) ?? "nil") cycles=\(bat.cycleCount.map(String.init) ?? "nil") healthPercent=\(d(bat.healthPercent))")
+    for v in vols { print("volume name=\(v.name) path=\(v.path) total=\(u(v.total)) free=\(u(v.free)) internal=\(v.isInternal)") }
+    print("netDownBps=\(d(net.downBytesPerSec)) netUpBps=\(d(net.upBytesPerSec)) interfaces=\(net.interfaces.map { "\($0.name):\($0.ip ?? "-")" }.joined(separator: ","))")
+    print("processCount=\(procs.count)")
+    for p in procs.sorted(by: { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }).prefix(5) {
+        print("topCPU pid=\(p.pid) name=\(p.name) cpuPercent=\(d(p.cpuPercent)) memBytes=\(p.memoryBytes)")
+    }
+    exit(0)
 }
