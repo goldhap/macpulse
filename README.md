@@ -144,8 +144,8 @@ at runtime.
   2026-12-19), so `MacPulseFanHelper` runs as a launchd root daemon over
   XPC, installed only via Fans → Install Fan Helper + the macOS
   admin dialog. Helper enforces clamp to fan min/max, refusal at
-  unknown/≥100 °C, verified writes, and automatic restore on
-  quit/crash/sleep/heartbeat loss. SMJobBless/SMAppService need team
+  unknown/≥100 °C, verified writes, and designed automatic restore on
+  disconnect/heartbeat loss/sleep (sleep recovery not physically verified). SMJobBless/SMAppService need team
   signing (app is ad-hoc) — rationale and honest limits in
   `docs/FAN-CONTROL.md`. Live RPM verification pending the install step;
   no simulated control.
@@ -246,7 +246,7 @@ delta vs now, Apply-to-all-fans with a confirmation listing every
 target, and a prominent Return to Automatic whenever manual mode is
 active. Helper status banner shows the real mode at a glance. Safety
 unchanged: helper clamps to min/max, refuses manual at unknown/≥100 °C,
-watchdog restores automatic on quit/crash/sleep.
+watchdog is designed to restore automatic on disconnect/heartbeat loss/sleep; sleep recovery remains physically unverified.
 
 ## v0.6.1 separate Sensors / Fans tabs (2026-12-19)
 
@@ -257,3 +257,39 @@ history and the full fan-control card. Dashboard gained separate
 Sensors/Fans cards (each show/hide + reorder in Settings; existing card
 order is preserved, Fans is appended for upgraders). Sidebar shows live
 CPU temperature on Sensors and live Fan 1 RPM on Fans.
+
+
+## v0.7.0 UI/UX refinement (2026-12-19)
+
+- Overview gains a persisted Comfortable/Compact density switch (also in
+  Settings → Dashboard). Compact keeps the same cards/readings with tighter
+  spacing so the main metrics fit on one screen where space allows.
+- Detail headers are shorter, chips wrap instead of truncating, and the main
+  chart appears earlier on CPU/Memory/GPU/Network. Now/Average/Peak remains.
+- Charts carry timestamps: mini charts label their time period, detail charts
+  show units/scale/time, hover/drag and arrow-key inspection show timestamp +
+  actual value, and missing/paused samples are explicit gaps (never joined,
+  interpolated or shown as zero).
+- Processes: wider resizable Name column, app icons, hover full name,
+  selectable row detail (PID/CPU/memory/threads/start), clear Sort by
+  CPU/Memory, search clear, and selection/search preserved across refresh.
+  Quit still asks first and verifies process identity.
+- Fans: current vs target speed labelled, Manual explains that nothing
+  changes until Apply + confirmation, Return to Automatic stays prominent,
+  raw helper output lives under Advanced details, and recovery wording states
+  the designed behaviour plus the unverified sleep-recovery limitation.
+- Status: Normal is explained in Overview/status help; missing/stale/paused
+  never reads Normal, insufficient data is labelled as such, unavailable
+  values say Unavailable (menu bar: n/a), and warning cards can open the
+  related section. Menu-bar popover health now follows overall status.
+- Visual/accessibility: less glow/shadow, stronger contrast handling,
+  Reduce Motion respected for key animations, keyboard-focusable charts with
+  VoiceOver summaries, small/large and light/dark snapshot checks.
+
+## v0.7.1 Processes layout fix (2026-12-19)
+
+- Fixed the Processes page overflowing the window: the process Table
+  reported a content-sized ideal height, so the page outgrew the window
+  and the header/sidebar were pushed off-screen. The table now takes
+  exactly the leftover height, and the CPU bar in table cells no longer
+  uses a GeometryReader.

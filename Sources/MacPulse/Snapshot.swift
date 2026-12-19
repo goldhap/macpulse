@@ -36,7 +36,11 @@ func snapshotAndExit(to dir: String) -> Never {
     }
 
     let tabs: [(String, AnyView, CGSize)] = [
-        ("overview", AnyView(OverviewView(embedded: true)), CGSize(width: 980, height: 980)),
+        ("overview", AnyView(OverviewView(embedded: true, densityOverride: "comfortable")), CGSize(width: 980, height: 980)),
+        ("overview-compact", AnyView(OverviewView(embedded: true, densityOverride: "compact")), CGSize(width: 980, height: 760)),
+        ("overview-compact-large", AnyView(OverviewView(embedded: true, densityOverride: "compact")), CGSize(width: 1280, height: 820)),
+        ("overview-small", AnyView(OverviewView(embedded: true, densityOverride: "compact")), CGSize(width: 680, height: 1100)),
+        ("cpu-small", AnyView(CPUView(embedded: true)), CGSize(width: 680, height: 1250)),
         ("cpu", AnyView(CPUView(embedded: true)), CGSize(width: 980, height: 1160)),
         ("memory", AnyView(MemoryView(embedded: true)), CGSize(width: 980, height: 1160)),
         ("gpu", AnyView(GPUView(embedded: true)), CGSize(width: 980, height: 960)),
@@ -49,6 +53,7 @@ func snapshotAndExit(to dir: String) -> Never {
         ("alerts", AnyView(AlertsView(embedded: true)), CGSize(width: 980, height: 1520)),
         ("system", AnyView(SystemView(embedded: true)), CGSize(width: 980, height: 1020)),
         ("settings", AnyView(SettingsView(embedded: true, monitor: monitor)), CGSize(width: 560, height: 860)),
+        ("settings-dashboard", AnyView(SettingsView(embedded: true, monitor: monitor, initialTab: 2)), CGSize(width: 560, height: 900)),
         ("fancontrol", AnyView(FansView(embedded: true, initialManual: true)), CGSize(width: 980, height: 2050)),
         ("popover", AnyView(MenuPopoverView()), CGSize(width: 320, height: 560)),
     ]

@@ -32,6 +32,23 @@ final class FanControlClient: ObservableObject {
         if case .installed = state { return true }
         return false
     }
+    /// Raw helper status for Advanced details / troubleshooting only.
+    var rawStatus: String {
+        switch state {
+        case .unknown: return "state=unknown"
+        case .notInstalled: return "state=notInstalled"
+        case .installed(let manual, let status): return "state=installed manual=\(manual) \(status)"
+        case .error(let message): return "state=error message=\(message)"
+        }
+    }
+    var stateLabel: String {
+        switch state {
+        case .unknown: return "Checking"
+        case .notInstalled: return "Not installed"
+        case .installed: return "Installed and connected"
+        case .error: return "Installed but not responding"
+        }
+    }
     /// One truthful status line used by every screen (Fans,
     /// System, Settings) so they can never disagree.
     var statusSummary: String {

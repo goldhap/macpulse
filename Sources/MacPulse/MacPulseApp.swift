@@ -118,25 +118,22 @@ struct MacPulseApp: App {
         for item in OrderLogic.resolve(stored: menuOrder, known: known) {
             switch item {
             case "cpu" where menuShowCPU:
-                parts.append("CPU \(Format.percent(monitor.cpu.totalPercent))")
+                parts.append("CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "n/a")")
             case "memory" where menuShowMemory:
-                parts.append("MEM \(Format.percent(monitor.memory.usedPercent))")
+                parts.append("MEM \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "n/a")")
             case "temp" where menuShowTemp:
-                if let t = monitor.thermal.cpuTemp {
-                    parts.append(Format.temperature(celsius: t, fahrenheit: fahrenheit))
-                }
+                parts.append(monitor.thermal.cpuTemp.map {
+                    Format.temperature(celsius: $0, fahrenheit: fahrenheit) } ?? "Temp n/a")
             case "fan" where menuShowFan:
-                if let rpm = monitor.thermal.fans.first?.rpm {
-                    parts.append("\(Int(rpm)) RPM")
-                }
+                parts.append(monitor.thermal.fans.first?.rpm.map { "\(Int($0)) RPM" } ?? "Fan n/a")
             case "gpu" where menuShowGPU:
-                if let util = monitor.gpus.compactMap(\.utilizationPercent).max() {
-                    parts.append("GPU \(Format.percent(util))")
-                }
+                parts.append("GPU \(monitor.gpus.compactMap(\.utilizationPercent).max().map { Format.percent($0) } ?? "n/a")")
             case "network" where menuShowNetwork:
-                parts.append("↓\(Format.bytesPerSecond(monitor.network.downBytesPerSec))")
-            case "battery" where menuShowBattery && monitor.battery.present:
-                parts.append("\(Format.percent(monitor.battery.percent))\(monitor.battery.isCharging ? "⚡" : "")")
+                parts.append("↓\(monitor.network.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "n/a")")
+            case "battery" where menuShowBattery:
+                parts.append(monitor.battery.present
+                    ? "\(monitor.battery.percent.map { Format.percent($0) } ?? "n/a")\(monitor.battery.isCharging ? "⚡" : "")"
+                    : "Battery n/a")
             default: break
             }
         }
@@ -146,6 +143,7 @@ struct MacPulseApp: App {
 
 struct ContentView: View {
     @EnvironmentObject var monitor: Monitor
+    @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var section: AppSection? = .overview
     @AppStorage("hasOnboarded") private var hasOnboarded = false
 
@@ -184,7 +182,9 @@ struct ContentView: View {
             }
         } detail: {
             switch section ?? .overview {
-            case .overview: OverviewView()
+            case .overview: OverviewView(onOpenSection: { name in
+                section = AppSection.allCases.first { $0.rawValue.lowercased() == name } ?? .overview
+            })
             case .cpu: CPUView()
             case .memory: MemoryView()
             case .sensors: SensorsView()
@@ -227,17 +227,17 @@ struct ContentView: View {
 
     private func liveValue(_ s: AppSection) -> String? {
         switch s {
-        case .cpu: return Format.percent(monitor.cpu.totalPercent)
-        case .memory: return Format.percent(monitor.memory.usedPercent)
+        case .cpu: return monitor.cpu.totalPercent.map { Format.percent($0) } ?? "n/a"
+        case .memory: return monitor.memory.usedPercent.map { Format.percent($0) } ?? "n/a"
         case .sensors: return monitor.thermal.cpuTemp.map {
-            Format.temperature(celsius: $0, fahrenheit: false) }
-        case .fans: return monitor.thermal.fans.first?.rpm.map { "\(Int($0)) RPM" }
+            Format.temperature(celsius: $0, fahrenheit: fahrenheit) } ?? "n/a"
+        case .fans: return monitor.thermal.fans.first?.rpm.map { "\(Int($0)) RPM" } ?? "n/a"
         case .gpu: return monitor.gpus.compactMap(\.utilizationPercent).max()
-            .map { Format.percent($0) }
+            .map { Format.percent($0) } ?? "n/a"
         case .battery: return monitor.battery.present
-            ? Format.percent(monitor.battery.percent) : nil
-        case .storage: return monitor.volumes.first.map { Format.bytes($0.free) }
-        case .network: return "↓\(Format.bytesPerSecond(monitor.network.downBytesPerSec))"
+            ? (monitor.battery.percent.map { Format.percent($0) } ?? "n/a") : "n/a"
+        case .storage: return monitor.volumes.first?.free.map { Format.bytes($0) } ?? "n/a"
+        case .network: return "↓\(monitor.network.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "n/a")"
         case .alerts: return monitor.alerts.isEmpty ? nil : "\(monitor.alerts.count)"
         default: return nil
         }
@@ -269,6 +269,7 @@ struct OnboardingView: View {
 
 struct SettingsView: View {
     var embedded = false   // snapshot rendering (ImageRenderer can't do ScrollView)
+    var initialTab = 0
     @ObservedObject var monitor: Monitor
     @AppStorage("refreshInterval") private var refreshInterval = 2.0
     @AppStorage("appearance") private var appearance = "system"
@@ -291,9 +292,18 @@ struct SettingsView: View {
     @AppStorage("showFansCard") private var showFansCard = true
     @AppStorage("showGPUCard") private var showGPUCard = true
     @AppStorage("historyRetentionHours") private var retentionHours = 24.0
+    @AppStorage("dashboardDensity") private var dashboardDensity = "comfortable"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var tab = 0
+    @State private var tab: Int
     @State private var confirmReset = false
+
+    init(embedded: Bool = false, monitor: Monitor, initialTab: Int = 0) {
+        self.embedded = embedded
+        self.initialTab = initialTab
+        _monitor = ObservedObject(wrappedValue: monitor)
+        _tab = State(initialValue: initialTab)
+    }
 
     private var alertBinding: Binding<AlertConfig> {
         Binding(get: { monitor.alertConfig }, set: { monitor.alertConfig = $0 })
@@ -309,7 +319,13 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                HealthPill(health: monitor.paused ? .elevated : .normal)
+                HealthPill(health: monitor.overallStatus == .normal ? .normal
+                           : monitor.overallStatus == .needsAttention ? .elevated
+                           : monitor.overallStatus == .paused ? .elevated : .unavailable,
+                           label: monitor.overallStatus == .normal ? "Normal"
+                               : monitor.overallStatus == .needsAttention ? "Needs attention"
+                               : monitor.overallStatus == .paused ? "Paused"
+                               : monitor.overallStatus == .stale ? "Stale" : "Insufficient data")
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
             .background(LinearGradient(colors: [MP.cpu.opacity(0.16), .clear],
@@ -386,7 +402,7 @@ struct SettingsView: View {
             // Custom switch: native Toggle renders as a placeholder in
             // ImageRenderer snapshots; this matches macOS switch look.
             Button {
-                withAnimation(.easeOut(duration: 0.18)) { binding.wrappedValue.toggle() }
+                if reduceMotion { binding.wrappedValue.toggle() } else { withAnimation(.easeOut(duration: 0.18)) { binding.wrappedValue.toggle() } }
             } label: {
                 Capsule()
                     .fill(binding.wrappedValue ? Color.green : Color.primary.opacity(0.22))
@@ -519,7 +535,7 @@ struct SettingsView: View {
                 toggleRow("Network download", "network", MP.network, $menuShowNetwork)
                 Divider().opacity(0.45)
                 toggleRow("Battery", "battery.75", MP.battery, $menuShowBattery)
-                note("Unavailable metrics are omitted, never shown as zero. If space is tight (notch), turn items off — the popover always shows everything.")
+                note("Selected metrics that cannot be read show n/a, never zero. If space is tight (notch), turn items off — the popover always shows every metric, including Unavailable states.")
             }
             section("Order", "list.number", .indigo) {
                 orderRows(order: $menuOrder,
@@ -533,6 +549,16 @@ struct SettingsView: View {
 
     private var dashboardTab: some View {
         settingsScroll {
+            section("Dashboard density", "rectangle.compress.vertical", MP.cpu) {
+                HStack {
+                    Text("Overview layout").font(.callout)
+                    Spacer()
+                    PillPicker(selection: $dashboardDensity, options: [
+                        ("comfortable", "Comfortable"), ("compact", "Compact")],
+                        accent: MP.cpu)
+                }
+                note("Compact keeps the same cards and readings with tighter spacing, so CPU, memory, temperature, fans, battery, storage and network fit on one screen where space allows. You can also switch it from the Overview header. Your choice is remembered.")
+            }
             section("Show cards", "square.grid.2x2.fill", MP.memory) {
                 toggleRow("CPU", "cpu", MP.cpu, $showCPUCard)
                 Divider().opacity(0.45)

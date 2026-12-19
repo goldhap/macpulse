@@ -217,19 +217,22 @@ final class Monitor: ObservableObject {
         if let thermal = bundle.thermal { self.thermal = thermal }
         diskReadBps = bundle.diskReadBps
         diskWriteBps = bundle.diskWriteBps
-        if let v = cpu.totalPercent { cpuHistory.append(v) }
-        if let v = memory.usedPercent { memoryHistory.append(v) }
-        if let v = network.downBytesPerSec { downHistory.append(v) }
-        if let v = network.upBytesPerSec { upHistory.append(v) }
+        let sampledAt = Date()
+        // Missing readings are explicit gaps, never omitted in a way that
+        // makes a chart look continuous or averaged as zero.
+        cpuHistory.append(cpu.totalPercent, at: sampledAt)
+        memoryHistory.append(memory.usedPercent, at: sampledAt)
+        downHistory.append(network.downBytesPerSec, at: sampledAt)
+        upHistory.append(network.upBytesPerSec, at: sampledAt)
         if bundle.thermal != nil {
-            if let v = thermal.cpuTemp { tempHistory.append(v) }
-            if let v = thermal.fans.first?.rpm { fanHistory.append(v) }
+            tempHistory.append(thermal.cpuTemp, at: sampledAt)
+            fanHistory.append(thermal.fans.first?.rpm, at: sampledAt)
         }
         if let battery = bundle.battery { self.battery = battery }
         if let volumes = bundle.volumes { self.volumes = volumes }
         if let gpus = bundle.gpus {
             self.gpus = gpus
-            if let v = gpus.compactMap(\.utilizationPercent).max() { gpuHistory.append(v) }
+            gpuHistory.append(gpus.compactMap(\.utilizationPercent).max(), at: sampledAt)
         }
         if let processes = bundle.processes {
             self.processes = processes
@@ -396,37 +399,37 @@ final class Monitor: ObservableObject {
     // MARK: Derived
 
     /// Live "needs attention" list for the dashboard (separate from fired-alert history).
-    var alerts: [(title: String, detail: String, health: Health)] {
-        var out: [(String, String, Health)] = []
+    var alerts: [(title: String, detail: String, health: Health, section: String)] {
+        var out: [(String, String, Health, String)] = []
         let cpuH = AlertLogic.cpuHealth(percent: cpu.totalPercent)
         if cpuH != .normal, cpuH != .unavailable {
             out.append(("CPU load is \(cpuH.rawValue.lowercased())",
-                        "Top process: \(topCPU.first?.name ?? "—"). Check Processes if this stays high.", cpuH))
+                        "Top process: \(topCPU.first?.name ?? "Unavailable"). Check Processes if this stays high.", cpuH, "processes"))
         }
         let memH = AlertLogic.memoryHealth(usedPercent: memory.usedPercent,
                                            pressureLevel: memory.pressureLevel)
         if memH == .high || memH == .elevated {
             out.append(("Memory pressure is \(memH.rawValue.lowercased())",
-                        "macOS is compressing memory. Closing heavy apps helps; cached files are not a problem.", memH))
+                        "macOS is compressing memory. Closing heavy apps helps; cached files are not a problem.", memH, "memory"))
         }
         if let hottest = thermal.hottest, hottest.celsius >= alertConfig.temperatureCelsius {
             out.append(("Temperature high",
-                        "\(hottest.label) at \(Format.temperature(celsius: hottest.celsius, fahrenheit: false)). See the Fans tab for fan speeds.", .high))
+                        "\(hottest.label) at \(Format.temperature(celsius: hottest.celsius, fahrenheit: false)). See the Fans tab for fan speeds.", .high, "fans"))
         }
         if smart.isWarning {
             out.append(("Drive health warning",
-                        "\(smart.mediaName ?? "Internal drive") SMART: \(smart.status ?? "unknown"). Back up important data.", .high))
+                        "\(smart.mediaName ?? "Internal drive") SMART: \(smart.status ?? "unknown"). Back up important data.", .high, "storage"))
         }
         if let vol = volumes.first {
             let h = AlertLogic.storageHealth(freePercent: vol.freePercent)
             if h == .high || h == .elevated {
                 out.append(("Storage is running low",
-                            "\(vol.name) has \(Format.bytes(vol.free)) free. Freeing space avoids update and swap problems.", h))
+                            "\(vol.name) has \(Format.bytes(vol.free)) free. Freeing space avoids update and swap problems.", h, "storage"))
             }
         }
         let batH = AlertLogic.batteryHealth(percent: battery.percent, isCharging: battery.isCharging)
         if batH == .high || batH == .elevated {
-            out.append(("Battery is low", "Plug in soon to avoid throttling and shutdown.", batH))
+            out.append(("Battery is low", "Plug in soon to avoid throttling and shutdown.", batH, "battery"))
         }
         return out
     }

@@ -48,17 +48,43 @@ public enum Format {
 
 // MARK: - History ring buffer (pure, unit-tested)
 
+public struct HistoryPoint: Equatable, Sendable {
+    public var date: Date
+    /// nil is an explicit gap: missing, unavailable or paused data.
+    /// It must never be drawn or averaged as zero/continuous data.
+    public var value: Double?
+    public init(date: Date, value: Double?) {
+        self.date = date
+        self.value = value?.isFinite == true ? value : nil
+    }
+}
+
 public struct HistoryBuffer: Equatable, Sendable {
-    public private(set) var values: [Double] = []
+    public private(set) var points: [HistoryPoint] = []
     public let capacity: Int
     public init(capacity: Int = 120) { self.capacity = max(1, capacity) }
-    public mutating func append(_ v: Double) {
-        guard v.isFinite else { return } // never store NaN/gaps as data
-        values.append(v)
-        if values.count > capacity { values.removeFirst(values.count - capacity) }
+    public var values: [Double] { points.compactMap(\.value) }
+    public mutating func append(_ v: Double, at date: Date = Date()) {
+        append(v as Double?, at: date)
     }
-    public var last: Double? { values.last }
+    public mutating func append(_ v: Double?, at date: Date = Date()) {
+        points.append(HistoryPoint(date: date, value: v))
+        if points.count > capacity { points.removeFirst(points.count - capacity) }
+    }
+    public mutating func appendGap(at date: Date = Date()) { append(nil, at: date) }
+    public var last: Double? { points.last?.value ?? nil }
     public var maxValue: Double { values.max() ?? 0 }
+    public var duration: TimeInterval {
+        guard let first = points.first, let last = points.last else { return 0 }
+        return max(0, last.date.timeIntervalSince(first.date))
+    }
+    public var periodLabel: String {
+        guard points.count > 1 else { return "Collecting samples" }
+        let seconds = duration
+        if seconds < 90 { return "Last \(max(1, Int(seconds.rounded()))) sec" }
+        if seconds < 5400 { return "Last ~\(max(1, Int((seconds / 60).rounded()))) min" }
+        return "Last ~\(String(format: "%.1f", seconds / 3600)) hr"
+    }
 }
 
 // MARK: - Status / alert logic (pure, unit-tested)

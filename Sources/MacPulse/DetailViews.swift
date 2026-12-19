@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 import MacPulseCore
 
@@ -23,8 +24,8 @@ struct DetailPage<Content: View>: View {
         .navigationTitle(title)
     }
     private var inner: some View {
-        VStack(alignment: .leading, spacing: 16) { content }
-            .padding(20)
+        VStack(alignment: .leading, spacing: 12) { content }
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -36,7 +37,9 @@ struct HeroChip: Identifiable {
     var color: Color
 }
 
-/// Gradient hero header: icon, title/subtitle, chips, giant live value.
+/// Compact gradient hero header: icon, title/subtitle, wrapping chips,
+/// live value. Chips never truncate; on narrow windows the value moves
+/// below the title instead of squeezing labels.
 struct HeroHeader: View {
     var icon: String
     var title: String
@@ -46,54 +49,75 @@ struct HeroHeader: View {
     var accent: Color
     var health: Health = .normal
     var chips: [HeroChip] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            IconChip(icon: icon, color: accent, size: 58)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    Text(title).font(.title.weight(.bold))
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                leading
+                Spacer(minLength: 12)
+                trailing(alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                leading
+                trailing(alignment: .leading)
+            }
+        }
+        .padding(14)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
+                    .fill(.regularMaterial)
+                RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
+                    .fill(LinearGradient(colors: [accent.opacity(0.16), accent.opacity(0.02), .clear],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            })
+        .overlay(RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
+            .strokeBorder(accent.opacity(contrast == .increased ? 0.55 : 0.20)))
+        .shadow(color: accent.opacity(0.08), radius: 6, y: 2)
+    }
+
+    private var leading: some View {
+        HStack(alignment: .center, spacing: 12) {
+            IconChip(icon: icon, color: accent, size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                FlowLayout(spacing: 8) {
+                    Text(title).font(.title2.weight(.bold)).fixedSize(horizontal: true, vertical: false)
                     HealthPill(health: health)
                 }
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !chips.isEmpty {
-                    HStack(spacing: 6) {
+                    FlowLayout(spacing: 6) {
                         ForEach(chips) { chip in
                             Label(chip.text, systemImage: chip.icon)
                                 .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(chip.color)
+                                .foregroundStyle(contrast == .increased ? Color.primary : chip.color)
+                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(chip.color.opacity(0.13), in: Capsule())
+                                .help(chip.text)
                         }
-                    }.padding(.top, 2)
+                    }.padding(.top, 1)
                 }
             }
-            Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(value)
-                    .font(.system(size: 46, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(LinearGradient(
-                        colors: [accent, accent.opacity(0.65)],
-                        startPoint: .top, endPoint: .bottom))
-                    .contentTransition(.numericText())
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                Text(valueCaption).font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
-            }
         }
-        .padding(20)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: MP.corner + 6, style: .continuous)
-                    .fill(.regularMaterial)
-                RoundedRectangle(cornerRadius: MP.corner + 6, style: .continuous)
-                    .fill(LinearGradient(colors: [accent.opacity(0.20), accent.opacity(0.03), .clear],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-            })
-        .overlay(RoundedRectangle(cornerRadius: MP.corner + 6, style: .continuous)
-            .strokeBorder(accent.opacity(0.22)))
-        .shadow(color: accent.opacity(0.14), radius: 14, y: 4)
+    }
+
+    private func trailing(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 1) {
+            Text(value)
+                .font(.system(size: 36, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(LinearGradient(
+                    colors: [accent, accent.opacity(0.72)],
+                    startPoint: .top, endPoint: .bottom))
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .lineLimit(1).minimumScaleFactor(0.65)
+            Text(valueCaption).font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
+        }
     }
 }
 
@@ -105,7 +129,7 @@ struct StatTile: View {
     var sub: String = ""
     var accent: Color
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
@@ -117,63 +141,86 @@ struct StatTile: View {
                     .lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 23, weight: .bold, design: .rounded))
+                .font(.system(size: 20, weight: .bold, design: .rounded))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
             if !sub.isEmpty {
                 Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
             }
         }
-        .padding(14)
+        .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial,
                     in: RoundedRectangle(cornerRadius: MP.corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: MP.corner, style: .continuous)
             .strokeBorder(.primary.opacity(0.07)))
-        .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+        .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
     }
 }
 
 struct TileGrid<Content: View>: View {
-    var minWidth: CGFloat = 205
+    var minWidth: CGFloat = 180
     @ViewBuilder var content: Content
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)],
-                  spacing: 12) { content }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 10)],
+                  spacing: 10) { content }
     }
 }
 
-/// Big chart card: gradient area chart, axis labels, avg/peak stats,
-/// hover/drag crosshair with value tooltip.
+/// Big chart card: Now/Average/Peak, units and time scale, hover/drag
+/// and keyboard inspection with timestamp + actual value. Explicit
+/// missing samples and long time gaps break the line.
 struct ChartCard: View {
     var title: String
     var icon: String
-    var values: [Double]
+    var points: [HistoryPoint]
     var color: Color
     var fixedMax: Double? = nil
+    var expectedInterval: TimeInterval? = nil
     var format: (Double) -> String = { String(format: "%.0f", $0) }
     var footnote: String? = nil
     @State private var hoverIndex: Int? = nil
+    @FocusState private var chartFocused: Bool
 
     /// Cap drawn points so long history ranges stay smooth and cheap.
-    private var drawn: [Double] {
-        guard values.count > 240 else { return values }
-        let stride = Double(values.count - 1) / 239.0
-        return (0..<240).map { values[Int((Double($0) * stride).rounded())] }
+    /// Stride sampling keeps every drawn point an actual recorded sample.
+    private var drawn: [HistoryPoint] {
+        guard points.count > 240 else { return points }
+        let stride = Double(points.count - 1) / 239.0
+        return (0..<240).map { points[Int((Double($0) * stride).rounded())] }
     }
-    private var maxV: Double { fixedMax ?? max(values.max() ?? 1, 1) }
+    private var presentValues: [Double] { points.compactMap(\.value) }
+    private var maxV: Double { fixedMax ?? max(presentValues.max() ?? 1, 1) }
     private var avg: Double? {
-        values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+        presentValues.isEmpty ? nil : presentValues.reduce(0, +) / Double(presentValues.count)
+    }
+    private var periodLabel: String {
+        guard let first = points.first, let last = points.last, points.count > 1 else {
+            return "Collecting samples"
+        }
+        let seconds = last.date.timeIntervalSince(first.date)
+        if seconds < 90 { return "Last \(max(1, Int(seconds.rounded()))) sec" }
+        if seconds < 5400 { return "Last ~\(max(1, Int((seconds / 60).rounded()))) min" }
+        if seconds < 172800 { return "Last ~\(String(format: "%.1f", seconds / 3600)) hr" }
+        return "Last ~\(String(format: "%.1f", seconds / 86400)) days"
+    }
+    private var hoverText: String? {
+        guard let i = hoverIndex, drawn.indices.contains(i) else { return nil }
+        let time = drawn[i].date.formatted(date: .omitted, time: .standard)
+        if let value = drawn[i].value { return "\(format(value)) · \(time)" }
+        return "No data (gap) · \(time)"
     }
 
     var body: some View {
-        Card(title: title, icon: icon, accent: color) {
+        Card(title: title, icon: icon, accent: color,
+             health: presentValues.count < 2 ? .unavailable : .normal) {
             HStack(spacing: 18) {
-                stat("Now", values.last.map(format) ?? "—")
-                stat("Average", avg.map(format) ?? "—")
-                stat("Peak", values.max().map(format) ?? "—")
+                stat("Now", points.last?.value.map(format) ?? "Unavailable")
+                stat("Average", avg.map(format) ?? "Unavailable")
+                stat("Peak", presentValues.max().map(format) ?? "Unavailable")
                 Spacer()
-                if let i = hoverIndex, drawn.indices.contains(i) {
-                    Text(format(drawn[i]))
+                Text(periodLabel).font(.caption).foregroundStyle(.secondary)
+                if let hoverText {
+                    Text(hoverText)
                         .font(.callout.weight(.bold).monospacedDigit())
                         .foregroundStyle(color)
                         .padding(.horizontal, 9).padding(.vertical, 3)
@@ -181,38 +228,70 @@ struct ChartCard: View {
                 }
             }
             ZStack(alignment: .topLeading) {
-                Sparkline(values: drawn, color: color, fixedMax: fixedMax)
-                Text(format(maxV)).font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary).offset(x: 2, y: 0)
-                VStack {
+                Sparkline(points: drawn, color: color, fixedMax: fixedMax,
+                          expectedInterval: expectedInterval)
+                VStack(alignment: .leading) {
+                    Text(format(maxV))
                     Spacer()
-                    Text(format(0)).font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary).offset(x: 2)
+                    Text(format(maxV / 2))
+                    Spacer()
+                    Text(format(0))
                 }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
                 GeometryReader { geo in
-                    if let i = hoverIndex, drawn.count > 1 {
-                        let x = geo.size.width * CGFloat(i) / CGFloat(drawn.count - 1)
+                    if let i = hoverIndex, drawn.count > 1,
+                       let first = drawn.first, let last = drawn.last {
+                        let span = max(last.date.timeIntervalSince(first.date), 1)
+                        let x = geo.size.width * CGFloat(drawn[i].date.timeIntervalSince(first.date) / span)
                         Path { p in
                             p.move(to: CGPoint(x: x, y: 0))
                             p.addLine(to: CGPoint(x: x, y: geo.size.height))
                         }.stroke(color.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        Circle().fill(color).frame(width: 8, height: 8)
-                            .position(x: x, y: geo.size.height
-                                - CGFloat(min(max(drawn[i] / maxV, 0), 1)) * (geo.size.height - 6) - 3)
+                        if let value = drawn[i].value {
+                            Circle().fill(color).frame(width: 8, height: 8)
+                                .position(x: x, y: geo.size.height
+                                    - CGFloat(min(max(value / maxV, 0), 1)) * (geo.size.height - 6) - 3)
+                        }
                     }
                     Color.clear.contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { g in
-                                guard drawn.count > 1, geo.size.width > 0 else { return }
+                                guard drawn.count > 1, geo.size.width > 0,
+                                      let first = drawn.first, let last = drawn.last else { return }
                                 let f = min(max(g.location.x / geo.size.width, 0), 1)
-                                hoverIndex = Int((f * CGFloat(drawn.count - 1)).rounded())
+                                let target = first.date.addingTimeInterval(
+                                    Double(f) * last.date.timeIntervalSince(first.date))
+                                hoverIndex = drawn.indices.min {
+                                    abs(drawn[$0].date.timeIntervalSince(target)) <
+                                    abs(drawn[$1].date.timeIntervalSince(target))
+                                }
                             }
                             .onEnded { _ in hoverIndex = nil })
                 }
             }
-            .frame(height: 150)
-            if values.count < 2 {
-                Text("Collecting samples — the chart fills in as MacPulse monitors.")
+            .frame(height: 128)
+            .focusable()
+            .focused($chartFocused)
+            .onKeyPress(.leftArrow) { moveHover(-1); return .handled }
+            .onKeyPress(.rightArrow) { moveHover(1); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title), \(periodLabel). Now \(points.last?.value.map(format) ?? "unavailable"), average \(avg.map(format) ?? "unavailable"), peak \(presentValues.max().map(format) ?? "unavailable").")
+            .accessibilityHint("Use left and right arrow keys to inspect samples. Gaps mean no data was recorded.")
+            .accessibilityAdjustableAction { direction in
+                moveHover(direction == .increment ? 1 : -1)
+            }
+            HStack {
+                Text(points.first?.date.formatted(date: .omitted, time: .shortened) ?? "")
+                Spacer()
+                Text("Gaps = no recorded data")
+                Spacer()
+                Text(points.last?.date.formatted(date: .omitted, time: .shortened) ?? "Now")
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+            if presentValues.count < 2 {
+                Text("Collecting samples — the chart fills in as MacPulse monitors. Missing data stays a gap, not zero.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let footnote {
@@ -220,10 +299,15 @@ struct ChartCard: View {
             }
         }
     }
+    private func moveHover(_ delta: Int) {
+        guard !drawn.isEmpty else { return }
+        let current = hoverIndex ?? drawn.count - 1
+        hoverIndex = min(max(current + delta, 0), drawn.count - 1)
+    }
     private func stat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label.uppercased()).font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Text(value).font(.callout.weight(.bold).monospacedDigit())
         }
     }
@@ -236,6 +320,7 @@ struct RingGauge: View {
     var centerText: String
     var caption: String
     var size: CGFloat = 128
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             Circle().stroke(.primary.opacity(0.09), lineWidth: 13)
@@ -245,7 +330,7 @@ struct RingGauge: View {
                                        startPoint: .bottomLeading, endPoint: .topTrailing),
                         style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.5), value: percent)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: percent)
             VStack(spacing: 1) {
                 Text(centerText)
                     .font(.system(size: size * 0.24, weight: .bold, design: .rounded))
@@ -279,7 +364,7 @@ struct StackedBar: View {
             }.frame(height: 20)
             .background(.primary.opacity(0.06),
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            HStack(spacing: 14) {
+            FlowLayout(spacing: 14) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
                     HStack(spacing: 5) {
                         Circle().fill(seg.color).frame(width: 8, height: 8)
@@ -309,7 +394,7 @@ struct ProcessRows: View {
                                     in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(p.name).font(.callout.weight(.medium)).lineLimit(1)
+                            Text(p.name).font(.callout.weight(.medium)).lineLimit(1).help("\(p.name) · PID \(p.pid)")
                             Spacer()
                             Text(metric(p))
                                 .font(.callout.weight(.bold).monospacedDigit())
@@ -358,35 +443,35 @@ struct CPUView: View {
     var body: some View {
         DetailPage(embedded: embedded, title: "CPU") {
             HeroHeader(icon: "cpu", title: "CPU", subtitle: monitor.system.cpuName,
-                       value: Format.percent1(monitor.cpu.totalPercent),
-                       valueCaption: "total usage now", accent: MP.cpu,
+                       value: monitor.cpu.totalPercent.map { Format.percent1($0) } ?? "Unavailable",
+                       valueCaption: monitor.cpu.totalPercent == nil ? "CPU usage unavailable" : "total usage now", accent: MP.cpu,
                        health: AlertLogic.cpuHealth(percent: monitor.cpu.totalPercent),
                        chips: chips)
+            ChartCard(title: "CPU usage history", icon: "chart.line.uptrend.xyaxis",
+                      points: monitor.cpuHistory.points, color: MP.cpu, fixedMax: 100, expectedInterval: monitor.refreshInterval,
+                      format: { Format.percent($0) },
+                      footnote: "Drag or use arrow keys to inspect a sample with its timestamp. 100% = all cores busy.")
             TileGrid {
                 StatTile(icon: "square.grid.3x3.fill", label: "Cores",
                          value: "\(monitor.system.cores)",
                          sub: "logical processors", accent: MP.cpu)
                 StatTile(icon: "gauge.with.dots.needle.33percent", label: "Load average",
-                         value: monitor.cpu.loadAverage.first.map { String(format: "%.2f", $0) } ?? "—",
+                         value: monitor.cpu.loadAverage.first.map { String(format: "%.2f", $0) } ?? "Unavailable",
                          sub: "1 / 5 / 15 min: \(monitor.cpu.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: " · "))",
                          accent: .indigo)
                 StatTile(icon: "flame.fill", label: "Top process",
-                         value: monitor.topCPU.first.map { Format.percent1($0.cpuPercent) } ?? "—",
+                         value: monitor.topCPU.first.map { Format.percent1($0.cpuPercent) } ?? "Unavailable",
                          sub: monitor.topCPU.first?.name ?? "Collecting…", accent: MP.processes)
                 StatTile(icon: "thermometer", label: "CPU temperature",
-                         value: Format.temperature(celsius: monitor.thermal.cpuTemp, fahrenheit: fahrenheit),
+                         value: monitor.thermal.cpuTemp.map { Format.temperature(celsius: $0, fahrenheit: fahrenheit) } ?? "Unavailable",
                          sub: monitor.thermal.fans.first?.rpm.map { "Fan 1 at \(Int($0)) RPM" } ?? "SMC sensor",
                          accent: MP.sensors)
             }
-            ChartCard(title: "CPU usage history", icon: "chart.line.uptrend.xyaxis",
-                      values: monitor.cpuHistory.values, color: MP.cpu, fixedMax: 100,
-                      format: { Format.percent($0) },
-                      footnote: "Drag across the chart to inspect a sample. 100% = all cores busy.")
             Card(title: "Per core", icon: "square.grid.4x3.fill", accent: MP.cpu) {
                 if monitor.cpu.perCorePercent.isEmpty {
                     EmptyNote(icon: "hourglass", text: "Collecting first sample…")
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 12)], spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
                         ForEach(Array(monitor.cpu.perCorePercent.enumerated()), id: \.offset) { i, v in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -409,7 +494,7 @@ struct CPUView: View {
                                             .frame(height: max(geo.size.height * CGFloat(min(max(v / 100, 0), 1)), 4))
                                             .animation(.easeOut(duration: 0.45), value: v)
                                     }
-                                }.frame(height: 54)
+                                }.frame(height: 42)
                             }
                             .padding(11)
                             .background(.primary.opacity(0.035),
@@ -452,7 +537,7 @@ struct MemoryView: View {
         DetailPage(embedded: embedded, title: "Memory") {
             HeroHeader(icon: "memorychip", title: "Memory",
                        subtitle: "\(Format.bytes(m.used)) used of \(Format.bytes(m.total)) installed",
-                       value: Format.percent(m.usedPercent), valueCaption: "memory used",
+                       value: m.usedPercent.map { Format.percent($0) } ?? "Unavailable", valueCaption: m.usedPercent == nil ? "memory usage unavailable" : "memory used",
                        accent: MP.memory,
                        health: AlertLogic.memoryHealth(usedPercent: m.usedPercent,
                                                        pressureLevel: m.pressureLevel),
@@ -475,6 +560,10 @@ struct MemoryView: View {
                 Text("Cached files use otherwise-idle RAM to speed things up — macOS frees them instantly when apps need memory. High cache is not a problem; watch pressure and swap instead.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            ChartCard(title: "Memory used history", icon: "chart.line.uptrend.xyaxis",
+                      points: monitor.memoryHistory.points, color: MP.memory, fixedMax: 100, expectedInterval: monitor.refreshInterval,
+                      format: { Format.percent($0) },
+                      footnote: "Used = app + wired + compressed (Activity Monitor definition).")
             TileGrid {
                 StatTile(icon: "app.fill", label: "App memory", value: Format.bytes(m.app),
                          sub: pctText(m.app, m.total), accent: .purple)
@@ -490,10 +579,6 @@ struct MemoryView: View {
                          value: Format.bytes(m.swapUsed),
                          sub: "of \(Format.bytes(m.swapTotal)) swap", accent: .orange)
             }
-            ChartCard(title: "Memory used history", icon: "chart.line.uptrend.xyaxis",
-                      values: monitor.memoryHistory.values, color: MP.memory, fixedMax: 100,
-                      format: { Format.percent($0) },
-                      footnote: "Used = app + wired + compressed (Activity Monitor definition).")
             Card(title: "Top memory processes", icon: "list.bullet", accent: MP.memory) {
                 ProcessRows(rows: monitor.topMemory,
                             metric: { Format.bytes($0.memoryBytes) },
@@ -511,7 +596,7 @@ struct MemoryView: View {
         return level >= 4 ? .red : level == 2 ? .orange : .green
     }
     private func pctText(_ v: UInt64?, _ total: UInt64) -> String {
-        guard let v, total > 0 else { return "—" }
+        guard let v, total > 0 else { return "Unavailable" }
         return "\(Format.percent(Double(v) / Double(total) * 100)) of RAM"
     }
 }
@@ -526,7 +611,7 @@ struct GPUView: View {
         DetailPage(embedded: embedded, title: "GPU") {
             HeroHeader(icon: "display", title: "GPU",
                        subtitle: monitor.gpus.map(\.name).joined(separator: "  ·  "),
-                       value: best.map { Format.percent($0) } ?? "—",
+                       value: best.map { Format.percent($0) } ?? "Unavailable",
                        valueCaption: best == nil ? "utilization not reported" : "busiest GPU now",
                        accent: MP.gpu, health: best == nil ? .unavailable : .normal,
                        chips: monitor.gpus.map {
@@ -540,12 +625,16 @@ struct GPUView: View {
                               text: "No GPU accelerator reported statistics on this Mac.")
                 }
             }
+            ChartCard(title: "GPU utilization history", icon: "chart.line.uptrend.xyaxis",
+                      points: monitor.gpuHistory.points, color: MP.gpu, fixedMax: 100, expectedInterval: monitor.refreshInterval * 5,
+                      format: { Format.percent($0) },
+                      footnote: "Highest reported GPU utilization. Gaps mean no GPU reported utilization — they are not zeros.")
             ForEach(monitor.gpus) { gpu in
                 Card(title: gpu.name, icon: "display", accent: MP.gpu,
                      health: gpu.utilizationPercent == nil ? .unavailable : .normal) {
                     HStack(alignment: .center, spacing: 20) {
                         RingGauge(percent: gpu.utilizationPercent, color: MP.gpu,
-                                  centerText: gpu.utilizationPercent.map { Format.percent($0) } ?? "—",
+                                  centerText: gpu.utilizationPercent.map { Format.percent($0) } ?? "Unavailable",
                                   caption: gpu.utilizationPercent == nil
                                       ? "utilization unavailable" : "utilization")
                         VStack(alignment: .leading, spacing: 10) {
@@ -571,10 +660,6 @@ struct GPUView: View {
                     }
                 }
             }
-            ChartCard(title: "GPU utilization history", icon: "chart.line.uptrend.xyaxis",
-                      values: monitor.gpuHistory.values, color: MP.gpu, fixedMax: 100,
-                      format: { Format.percent($0) },
-                      footnote: "Highest reported GPU utilization. Gaps mean no GPU reported utilization — they are not zeros.")
         }
     }
     private func vramPct(_ gpu: GPUReading) -> Double? {
@@ -594,16 +679,16 @@ struct StorageView: View {
         DetailPage(embedded: embedded, title: "Storage") {
             HeroHeader(icon: "internaldrive", title: "Storage",
                        subtitle: main.map { "\($0.name) · \(Format.bytes($0.total)) total" } ?? "Volumes",
-                       value: Format.bytes(main?.free), valueCaption: "free on startup disk",
+                       value: main?.free.map { Format.bytes($0) } ?? "Unavailable", valueCaption: main?.free == nil ? "storage unavailable" : "free on startup disk",
                        accent: MP.storage,
                        health: AlertLogic.storageHealth(freePercent: main?.freePercent),
                        chips: [
                         HeroChip(icon: "arrow.down.circle.fill",
-                                 text: "Read \(Format.bytesPerSecond(monitor.diskReadBps))", color: .teal),
+                                 text: "Read \(monitor.diskReadBps.map { Format.bytesPerSecond($0) } ?? "Unavailable")", color: .teal),
                         HeroChip(icon: "arrow.up.circle.fill",
-                                 text: "Write \(Format.bytesPerSecond(monitor.diskWriteBps))", color: .orange),
+                                 text: "Write \(monitor.diskWriteBps.map { Format.bytesPerSecond($0) } ?? "Unavailable")", color: .orange),
                         HeroChip(icon: "heart.text.square.fill",
-                                 text: "SMART \(monitor.smart.status ?? "—")",
+                                 text: "SMART \(monitor.smart.status ?? "Unavailable")",
                                  color: monitor.smart.isWarning ? .red : .green),
                        ])
             ForEach(monitor.volumes) { vol in
@@ -613,7 +698,7 @@ struct StorageView: View {
                      health: AlertLogic.storageHealth(freePercent: vol.freePercent)) {
                     HStack(alignment: .center, spacing: 20) {
                         RingGauge(percent: vol.usedPercent, color: MP.storage,
-                                  centerText: Format.percent(vol.usedPercent),
+                                  centerText: vol.usedPercent.map { Format.percent($0) } ?? "Unavailable",
                                   caption: "used", size: 112)
                         VStack(alignment: .leading, spacing: 9) {
                             BarRow(label: "Used", percent: vol.usedPercent,
@@ -634,10 +719,10 @@ struct StorageView: View {
             }
             TileGrid(minWidth: 300) {
                 StatTile(icon: "arrow.down.circle.fill", label: "Disk read",
-                         value: Format.bytesPerSecond(monitor.diskReadBps),
+                         value: monitor.diskReadBps.map { Format.bytesPerSecond($0) } ?? "Unavailable",
                          sub: "all block devices", accent: .teal)
                 StatTile(icon: "arrow.up.circle.fill", label: "Disk write",
-                         value: Format.bytesPerSecond(monitor.diskWriteBps),
+                         value: monitor.diskWriteBps.map { Format.bytesPerSecond($0) } ?? "Unavailable",
                          sub: "all block devices", accent: .orange)
             }
             smartCard
@@ -713,13 +798,13 @@ struct NetworkView: View {
     var body: some View {
         DetailPage(embedded: embedded, title: "Network") {
             hero
-            tiles
             ChartCard(title: "Download history", icon: "arrow.down.circle",
-                      values: monitor.downHistory.values, color: MP.network,
+                      points: monitor.downHistory.points, color: MP.network, expectedInterval: monitor.refreshInterval,
                       format: { Format.bytesPerSecond($0) })
             ChartCard(title: "Upload history", icon: "arrow.up.circle",
-                      values: monitor.upHistory.values, color: .orange,
+                      points: monitor.upHistory.points, color: .orange, expectedInterval: monitor.refreshInterval,
                       format: { Format.bytesPerSecond($0) })
+            tiles
             interfacesCard
         }
     }
@@ -728,14 +813,15 @@ struct NetworkView: View {
                        subtitle: addressed.isEmpty
                            ? "No addressed interfaces"
                            : addressed.map { "\($0.name) \($0.ip ?? "")" }.joined(separator: "  ·  "),
-                       value: Format.bytesPerSecond(monitor.network.downBytesPerSec),
-                       valueCaption: "download now · physical interfaces total", accent: MP.network,
+                       value: monitor.network.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable",
+                       valueCaption: monitor.network.downBytesPerSec == nil ? "download rate unavailable" : "download now · physical interfaces total", accent: MP.network,
+                       health: monitor.network.downBytesPerSec == nil && monitor.network.upBytesPerSec == nil ? .unavailable : .normal,
                        chips: [
                         HeroChip(icon: "arrow.down.circle.fill",
-                                 text: "↓ \(Format.bytesPerSecond(monitor.network.downBytesPerSec))",
+                                 text: "↓ \(monitor.network.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable")",
                                  color: MP.network),
                         HeroChip(icon: "arrow.up.circle.fill",
-                                 text: "↑ \(Format.bytesPerSecond(monitor.network.upBytesPerSec))",
+                                 text: "↑ \(monitor.network.upBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable")",
                                  color: .orange),
                         HeroChip(icon: "cable.connector",
                                  text: "\(addressed.count) interface\(addressed.count == 1 ? "" : "s")",
@@ -745,11 +831,11 @@ struct NetworkView: View {
     private var tiles: some View {
             TileGrid {
                 StatTile(icon: "arrow.down.circle.fill", label: "Download",
-                         value: Format.bytesPerSecond(monitor.network.downBytesPerSec),
+                         value: monitor.network.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable",
                          sub: "peak \(Format.bytesPerSecond(monitor.downHistory.maxValue))",
                          accent: MP.network)
                 StatTile(icon: "arrow.up.circle.fill", label: "Upload",
-                         value: Format.bytesPerSecond(monitor.network.upBytesPerSec),
+                         value: monitor.network.upBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable",
                          sub: "peak \(Format.bytesPerSecond(monitor.upHistory.maxValue))",
                          accent: .orange)
                 StatTile(icon: "cable.connector", label: "Interfaces",
@@ -771,7 +857,7 @@ struct NetworkView: View {
                     Text("Inactive (no IPv4): \(inactive.map(\.name).joined(separator: ", "))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Download/upload totals count physical interfaces (en*) only. VPN tunnels (utun), bridges and AirDrop (awdl) carry the same bytes as the physical interface, so they are shown per-interface below but excluded from the total to avoid double-counting. A rate shows — when a counter resets, an interface appears/disappears, or data is not yet available.")
+                Text("Download/upload totals count physical interfaces (en*) only. VPN tunnels (utun), bridges and AirDrop (awdl) carry the same bytes as the physical interface, so they are shown per-interface below but excluded from the total to avoid double-counting. A rate shows Unavailable when a counter resets, an interface appears/disappears, or data is not yet available.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Local addresses only. MacPulse never contacts an external service to find your public IP.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -784,7 +870,7 @@ struct NetworkView: View {
             Text(iface.name).font(.callout.weight(.semibold).monospaced())
             Text(interfaceKind(iface.name)).font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("↓\(Format.bytesPerSecond(iface.downBytesPerSec)) ↑\(Format.bytesPerSecond(iface.upBytesPerSec))")
+            Text("↓\(iface.downBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable") ↑\(iface.upBytesPerSec.map { Format.bytesPerSecond($0) } ?? "Unavailable")")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(iface.ip ?? "no IPv4")
                 .font(.callout.monospaced())
@@ -816,7 +902,7 @@ struct BatteryView: View {
                        subtitle: b.present
                            ? (b.isCharging ? "Charging" : (b.onAC ? "On AC power, not charging" : "Running on battery"))
                            : "No internal battery detected",
-                       value: Format.percent(b.percent), valueCaption: "charge level",
+                       value: b.present ? (b.percent.map { Format.percent($0) } ?? "Unavailable") : "Unavailable", valueCaption: b.present ? "charge level" : "battery unavailable",
                        accent: MP.battery,
                        health: b.present
                            ? AlertLogic.batteryHealth(percent: b.percent, isCharging: b.isCharging)
@@ -827,11 +913,11 @@ struct BatteryView: View {
                     HStack(alignment: .center, spacing: 22) {
                         RingGauge(percent: b.percent,
                                   color: (b.percent ?? 100) <= 20 && !b.isCharging ? .red : MP.battery,
-                                  centerText: Format.percent(b.percent),
-                                  caption: b.isCharging ? "charging" : "remaining", size: 140)
+                                  centerText: b.percent.map { Format.percent($0) } ?? "Unavailable",
+                                  caption: b.isCharging ? "charging" : "remaining", size: 124)
                         VStack(alignment: .leading, spacing: 10) {
                             BarRow(label: "Charge level", percent: b.percent,
-                                   detail: Format.percent(b.percent), color: MP.battery)
+                                   detail: b.percent.map { Format.percent($0) } ?? "Unavailable", color: MP.battery)
                             if let mins = b.minutesRemaining {
                                 DetailRow(label: b.isCharging ? "Time to full" : "Time remaining",
                                           value: "~\(mins / 60)h \(mins % 60)m")
@@ -849,16 +935,16 @@ struct BatteryView: View {
                 }
                 TileGrid {
                     StatTile(icon: "heart.fill", label: "Health",
-                             value: Format.percent(b.healthPercent),
+                             value: b.healthPercent.map { Format.percent($0) } ?? "Unavailable",
                              sub: "max vs design capacity", accent: .green)
                     StatTile(icon: "arrow.triangle.2.circlepath", label: "Cycle count",
-                             value: b.cycleCount.map(String.init) ?? "—",
+                             value: b.cycleCount.map(String.init) ?? "Unavailable",
                              sub: "full charge cycles", accent: .indigo)
                     StatTile(icon: "battery.100", label: "Max capacity",
-                             value: b.maxCapacitymAh.map { "\($0) mAh" } ?? "—",
+                             value: b.maxCapacitymAh.map { "\($0) mAh" } ?? "Unavailable",
                              sub: "what it holds today", accent: MP.battery)
                     StatTile(icon: "battery.100percent", label: "Design capacity",
-                             value: b.designCapacitymAh.map { "\($0) mAh" } ?? "—",
+                             value: b.designCapacitymAh.map { "\($0) mAh" } ?? "Unavailable",
                              sub: "when it was new", accent: .gray)
                 }
             } else {
@@ -897,9 +983,8 @@ struct SensorsView: View {
             HeroHeader(icon: "thermometer", title: "Sensors",
                        subtitle: monitor.thermal.hottest.map { "Hottest: \($0.label)" }
                            ?? "SMC temperature readings",
-                       value: Format.temperature(celsius: monitor.thermal.cpuTemp,
-                                                 fahrenheit: fahrenheit),
-                       valueCaption: "CPU temperature", accent: MP.sensors,
+                       value: monitor.thermal.cpuTemp.map { Format.temperature(celsius: $0, fahrenheit: fahrenheit) } ?? "Unavailable",
+                       valueCaption: monitor.thermal.cpuTemp == nil ? "CPU temperature unavailable" : "CPU temperature", accent: MP.sensors,
                        health: !monitor.thermal.smcAvailable ? .unavailable
                            : (monitor.thermal.hottest?.celsius ?? 0)
                                >= monitor.alertConfig.temperatureCelsius ? .high : .normal,
@@ -912,7 +997,7 @@ struct SensorsView: View {
                 }
             } else {
                 ChartCard(title: "CPU temperature history", icon: "thermometer",
-                          values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100,
+                          points: monitor.tempHistory.points, color: MP.sensors, fixedMax: 100, expectedInterval: monitor.refreshInterval * 2,
                           format: { Format.temperature(celsius: $0, fahrenheit: fahrenheit) },
                           footnote: "Warning threshold \(Format.temperature(celsius: monitor.alertConfig.temperatureCelsius, fahrenheit: fahrenheit)) (Settings → Alerts).")
                 sensorsSection
@@ -938,7 +1023,7 @@ struct SensorsView: View {
         Card(title: "Temperatures", icon: "thermometer", accent: MP.sensors,
              health: (monitor.thermal.hottest?.celsius ?? 0)
                  >= monitor.alertConfig.temperatureCelsius ? .high : .normal) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 10)], spacing: 10) {
                 ForEach(monitor.thermal.sensors) { sensor in
                     let color: Color = sensor.celsius >= 90 ? .red
                         : sensor.celsius >= 78 ? .orange
@@ -949,13 +1034,13 @@ struct SensorsView: View {
                             Image(systemName: "thermometer")
                                 .font(.caption.weight(.semibold)).foregroundStyle(color)
                             Text(sensor.label).font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary).lineLimit(1)
+                                .foregroundStyle(.secondary).lineLimit(1).help(sensor.label)
                             Spacer()
                             Text(sensor.key).font(.caption2.monospaced())
                                 .foregroundStyle(.tertiary)
                         }
                         Text(Format.temperature(celsius: sensor.celsius, fahrenheit: fahrenheit))
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
                             .monospacedDigit().foregroundStyle(color)
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
@@ -1008,7 +1093,7 @@ struct FansView: View {
                        subtitle: monitor.fanClient.manualActive
                            ? "Manual override active — macOS is not adjusting speeds"
                            : "Automatic — macOS controls the fans",
-                       value: monitor.thermal.fans.first?.rpm.map { "\(Int($0))" } ?? "—",
+                       value: monitor.thermal.fans.first?.rpm.map { "\(Int($0))" } ?? "Unavailable",
                        valueCaption: monitor.thermal.fans.count > 1
                            ? "Fan 1 RPM now" : "RPM now", accent: MP.fan,
                        health: !monitor.thermal.smcAvailable ? .unavailable
@@ -1024,6 +1109,11 @@ struct FansView: View {
                 fansSection
             }
             fanControlCard
+            if monitor.thermal.smcAvailable && !monitor.thermal.fans.isEmpty {
+                ChartCard(title: "Fan 1 speed history", icon: "fan",
+                          points: monitor.fanHistory.points, color: MP.fan, fixedMax: 6000, expectedInterval: monitor.refreshInterval * 2,
+                          format: { "\(Int($0)) RPM" })
+            }
             Text("Fan speeds come from the SMC via an undocumented interface (no public API exists). Temperature sensors are in the Sensors tab.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -1038,7 +1128,7 @@ struct FansView: View {
         for fan in monitor.thermal.fans {
             out.append(HeroChip(icon: "fan.fill",
                                 text: fan.rpm.map { "Fan \(fan.index + 1) \(Int($0)) RPM" }
-                                    ?? "Fan \(fan.index + 1) —",
+                                    ?? "Fan \(fan.index + 1) unavailable",
                                 color: MP.fan))
         }
         if let t = monitor.thermal.cpuTemp {
@@ -1057,12 +1147,9 @@ struct FansView: View {
                               text: "No fans reported — this may be a fanless Mac, or fan data is unavailable.")
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 430), spacing: 14)], spacing: 14) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 12)], spacing: 12) {
                     ForEach(monitor.thermal.fans) { fan in fanCard(fan) }
                 }
-                ChartCard(title: "Fan 1 speed history", icon: "fan",
-                          values: monitor.fanHistory.values, color: MP.fan, fixedMax: 6000,
-                          format: { "\(Int($0)) RPM" })
             }
         }
     }
@@ -1077,20 +1164,22 @@ struct FansView: View {
                     health: fan.mode == 1 ? .elevated : .normal) {
             HStack(alignment: .center, spacing: 18) {
                 RingGauge(percent: pct, color: MP.fan,
-                          centerText: fan.rpm.map { "\(Int($0))" } ?? "—",
-                          caption: "RPM now", size: 116)
+                          centerText: fan.rpm.map { "\(Int($0))" } ?? "Unavailable",
+                          caption: "Current RPM", size: 104)
                 VStack(alignment: .leading, spacing: 8) {
                     Label(fan.mode == 0 ? "Automatic (macOS)"
                           : fan.mode == 1 ? "Manual override" : "Mode unknown",
                           systemImage: fan.mode == 1 ? "hand.raised.fill" : "checkmark.circle.fill")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(fan.mode == 1 ? .orange : .green)
+                    DetailRow(label: "Current speed",
+                              value: fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable")
                     DetailRow(label: "Range",
-                              value: "\(fan.minRPM.map { "\(Int($0))" } ?? "—")–\(fan.maxRPM.map { "\(Int($0))" } ?? "—") RPM")
-                    DetailRow(label: "Target",
+                              value: "\(fan.minRPM.map { "\(Int($0))" } ?? "Unavailable")–\(fan.maxRPM.map { "\(Int($0))" } ?? "Unavailable") RPM")
+                    DetailRow(label: "Target speed",
                               value: fan.targetRPM.map { "\(Int($0)) RPM" } ?? "Unavailable")
                     if let pct {
-                        BarRow(label: "Speed", percent: pct,
+                        BarRow(label: "Current speed in range", percent: pct,
                                detail: Format.percent(pct), color: MP.fan)
                     }
                 }
@@ -1116,7 +1205,7 @@ struct FansView: View {
                 fanStatusBanner(manual: false,
                                 text: "Automatic — macOS controls the fans",
                                 sub: "Helper not installed, so manual control is unavailable.")
-                Text("Changing fan speeds needs a small privileged helper daemon running as root; MacPulse itself cannot write to the SMC (verified on this Mac). Installing asks for your admin password in macOS's own dialog — MacPulse never sees it. The helper only sets speeds within each fan's reported min/max, refuses manual mode at critical temperatures, and restores automatic control when MacPulse quits, crashes, or the Mac sleeps.")
+                Text("Changing fan speeds needs a small privileged helper daemon running as root; MacPulse itself cannot write to the SMC (verified on this Mac). Installing asks for your admin password in macOS's own dialog — MacPulse never sees it. The helper only sets speeds within each fan's reported min/max and refuses manual mode at critical temperatures. It is designed to restore automatic control on app disconnect, heartbeat loss and sleep; sleep recovery has not been physically verified on this Mac.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Install Fan Helper…") { confirmInstall = true }
                     .buttonStyle(.borderedProminent).disabled(client.busy)
@@ -1127,6 +1216,11 @@ struct FansView: View {
                                 sub: manual ? "macOS will not adjust speeds until you return to Automatic."
                                             : "Helper installed and verified. Pick Manual below to take over.")
                 modeSelector(manualActive: manual)
+                if modeChoice == .manual && !manual {
+                    Label("Choosing Manual only shows the controls. Nothing changes until you press Apply Manual Speeds and confirm. After that, macOS stops adjusting these fans until you return to Automatic.",
+                          systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if modeChoice == .manual {
                     suggestionBanner
                     presetGrid
@@ -1148,7 +1242,7 @@ struct FansView: View {
                 }
                 HStack(spacing: 6) {
                     Image(systemName: "shield.checkered").foregroundStyle(.green)
-                    Text("Safety: speeds clamp to each fan's own min/max · manual refused if CPU temp unknown or ≥100 °C · quitting, crashing or sleeping restores Automatic.")
+                    Text("Safety: speeds clamp to each fan's own min/max · manual refused if CPU temp unknown or ≥100 °C. The helper is designed to restore Automatic on app disconnect, heartbeat loss and sleep; sleep recovery has not been physically verified on this Mac.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Uninstall helper…") { confirmUninstall = true }
@@ -1159,6 +1253,21 @@ struct FansView: View {
             if let message = client.lastMessage {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
+            DisclosureGroup("Advanced details") {
+                VStack(alignment: .leading, spacing: 5) {
+                    DetailRow(label: "Helper state", value: client.stateLabel)
+                    DetailRow(label: "Manual active", value: client.manualActive ? "Yes" : "No")
+                    Text("Raw helper status").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(client.rawStatus)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Raw status is for troubleshooting only; the plain status above is the one to act on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, 6)
+            }
+            .font(.callout.weight(.medium))
         }
         .onAppear {
             client.refreshStatus()
@@ -1190,7 +1299,7 @@ struct FansView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(applySummary + "\n\nmacOS will no longer adjust the fans automatically while manual mode is active. Higher speeds are louder and use more power; lower speeds let the Mac run hotter. Return to Automatic hands control back — quitting MacPulse or sleeping the Mac also restores automatic.")
+            Text(applySummary + "\n\nmacOS will no longer adjust the fans automatically while manual mode is active. Higher speeds are louder and use more power; lower speeds let the Mac run hotter. Return to Automatic hands control back. The helper is designed to restore Automatic if MacPulse disconnects, its heartbeat stops, or the Mac sleeps; sleep recovery has not been physically verified on this Mac.")
         }
     }
 
@@ -1339,7 +1448,7 @@ struct FansView: View {
             guard let mn = fan.minRPM, let mx = fan.maxRPM else { return nil }
             return "\(Int(preset.rpm(min: mn, max: mx)))"
         }
-        return parts.isEmpty ? "—" : parts.joined(separator: " / ") + " RPM"
+        return parts.isEmpty ? "Unavailable" : parts.joined(separator: " / ") + " RPM"
     }
 
     private func applyPreset(_ preset: FanPreset) {
@@ -1360,13 +1469,13 @@ struct FansView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Label("Fan \(fan.index + 1)", systemImage: "fan.fill")
                             .font(.callout.weight(.bold)).foregroundStyle(MP.fan)
-                        Text("now \(fan.rpm.map { "\(Int($0))" } ?? "—") RPM")
+                        Text("Current \(fan.rpm.map { "\(Int($0))" } ?? "Unavailable") RPM")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Spacer()
                         Text("\(Int(draft))")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
                             .monospacedDigit().foregroundStyle(MP.fan)
-                        Text("RPM target · \(Int(pct))%")
+                        Text("RPM target speed · \(Int(pct))%")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 10) {
@@ -1396,7 +1505,11 @@ struct FansView: View {
                 .background(.primary.opacity(0.035),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Fan \(fan.index + 1) target \(Int(draft)) RPM, now \(fan.rpm.map { "\(Int($0))" } ?? "unknown") RPM")
+                .accessibilityLabel("Fan \(fan.index + 1) target speed \(Int(draft)) RPM, current speed \(fan.rpm.map { "\(Int($0))" } ?? "unavailable") RPM")
+            } else {
+                Label("Fan \(fan.index + 1) manual control unavailable — its min/max speed range could not be read, so the slider is disabled.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
@@ -1453,6 +1566,7 @@ struct ProcessesView: View {
     @State private var search = ""
     @State private var sortByCPU = true
     @State private var pendingQuit: ProcessInfoRow?
+    @State private var selectedPID: Int32?
     @State private var quitError: String?
     /// Sorted/filtered rows are cached and recomputed only when the
     /// process list, search, or sort changes — previously `rows` was a
@@ -1481,7 +1595,7 @@ struct ProcessesView: View {
             get: { quitError != nil }, set: { if !$0 { quitError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(quitError ?? "") }
-        .confirmationDialog("Quit \(pendingQuit?.name ?? "")?",
+        .confirmationDialog("Quit \(pendingQuit?.name ?? "") (PID \(pendingQuit?.pid ?? 0))?",
                             isPresented: Binding(get: { pendingQuit != nil },
                                                  set: { if !$0 { pendingQuit = nil } })) {
             Button("Quit Process", role: .destructive) {
@@ -1509,22 +1623,22 @@ struct ProcessesView: View {
                        accent: MP.processes,
                        chips: [
                         HeroChip(icon: "cpu",
-                                 text: "CPU \(Format.percent(monitor.cpu.totalPercent))", color: MP.cpu),
+                                 text: "CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.cpu),
                         HeroChip(icon: "memorychip",
-                                 text: "Memory \(Format.percent(monitor.memory.usedPercent))", color: MP.memory),
+                                 text: "Memory \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.memory),
                         HeroChip(icon: "flame.fill",
-                                 text: monitor.topCPU.first.map { "Top \($0.name)" } ?? "—",
+                                 text: monitor.topCPU.first.map { "Top \($0.name)" } ?? "Top unavailable",
                                  color: MP.processes),
                        ])
             TileGrid {
                 StatTile(icon: "flame.fill", label: "Top CPU",
-                         value: monitor.topCPU.first.map { Format.percent1($0.cpuPercent) } ?? "—",
+                         value: monitor.topCPU.first.map { Format.percent1($0.cpuPercent) } ?? "Unavailable",
                          sub: monitor.topCPU.first?.name ?? "Collecting…", accent: MP.processes)
                 StatTile(icon: "memorychip", label: "Top memory",
-                         value: monitor.topMemory.first.map { Format.bytes($0.memoryBytes) } ?? "—",
+                         value: monitor.topMemory.first.map { Format.bytes($0.memoryBytes) } ?? "Unavailable",
                          sub: monitor.topMemory.first?.name ?? "Collecting…", accent: MP.memory)
                 StatTile(icon: "cpu", label: "Total CPU",
-                         value: Format.percent1(monitor.cpu.totalPercent),
+                         value: monitor.cpu.totalPercent.map { Format.percent1($0) } ?? "Unavailable",
                          sub: "\(monitor.system.cores) cores", accent: MP.cpu)
                 StatTile(icon: "list.bullet", label: "Showing",
                          value: "\(rows.count)",
@@ -1536,42 +1650,108 @@ struct ProcessesView: View {
 
     private var compactHeader: some View {
         HeroHeader(icon: "list.bullet.rectangle.fill", title: "Processes",
-                   subtitle: "Everything running on this Mac, live · top CPU \(monitor.topCPU.first.map { "\($0.name) \(Format.percent1($0.cpuPercent))" } ?? "—") · top memory \(monitor.topMemory.first.map { "\($0.name) \(Format.bytes($0.memoryBytes))" } ?? "—")",
+                   subtitle: "Everything running on this Mac, live · top CPU \(monitor.topCPU.first.map { "\($0.name) \(Format.percent1($0.cpuPercent))" } ?? "Unavailable") · top memory \(monitor.topMemory.first.map { "\($0.name) \(Format.bytes($0.memoryBytes))" } ?? "Unavailable")",
                    value: "\(monitor.processes.count)", valueCaption: "processes",
                    accent: MP.processes,
                    chips: [
                     HeroChip(icon: "cpu",
-                             text: "CPU \(Format.percent(monitor.cpu.totalPercent))", color: MP.cpu),
+                             text: "CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.cpu),
                     HeroChip(icon: "memorychip",
-                             text: "Memory \(Format.percent(monitor.memory.usedPercent))", color: MP.memory),
+                             text: "Memory \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.memory),
                    ])
     }
 
+    private var selectedRow: ProcessInfoRow? {
+        guard let selectedPID else { return nil }
+        return monitor.processes.first { $0.pid == selectedPID }
+    }
+
     private var appContent: some View {
+        // GeometryReader pins this page to the detail column's actual
+        // size. A bare VStack+Table reports a content-sized ideal
+        // height (~1600 pt), NavigationSplitView honours it, and the
+        // page overflows the window with the header off-screen
+        // (v0.7.0 breakage; .frame(maxHeight:.infinity) alone did not
+        // constrain it — verified via accessibility frames).
+        GeometryReader { geo in
         VStack(spacing: 0) {
             // Compact header: the table is the point of this page, so the
             // hero no longer takes a third of the window.
-            compactHeader.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
-            HStack {
+            compactHeader.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+            HStack(spacing: 10) {
+                Text("Sort by").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 PillPicker(selection: $sortByCPU, options: [
                     (true, "CPU"), (false, "Memory"),
                 ], accent: MP.processes)
+                if !search.isEmpty {
+                    Button("Clear search") { search = "" }.buttonStyle(.bordered)
+                }
                 Spacer()
-                Text("\(rows.count) processes · click ✕ to quit (asks first)")
+                Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 20).padding(.vertical, 10)
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+            if let selectedPID {
+                selectedDetail(pid: selectedPID)
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             // Equatable wrapper: rows only change on the ~10 s process
             // sample, so the NSTableView is not re-diffed on every
             // 2 s tick (profiled: table updates + CA commits dominated
             // Processes-screen CPU).
-            ProcessTable(rows: rows) { pendingQuit = $0 }
+            ProcessTable(rows: rows, selectedPID: selectedPID,
+                         onSelect: { selectedPID = $0 }) { pendingQuit = $0 }
                 .equatable()
+                // The Table must take exactly the leftover height.
+                // Without this it reports a content-sized ideal height
+                // (~1400 pt for ~460 rows), the VStack outgrows the
+                // window, and the whole split view is centred with the
+                // header pushed off-screen (v0.7.0 Processes breakage,
+                // verified via accessibility frames on Prem's Mac).
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+        }
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .searchable(text: $search, prompt: "Search processes")
     }
 
+    private func selectedDetail(pid: Int32) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            if let row = selectedRow {
+                Image(nsImage: ProcessIconCache.icon(for: row, size: 34))
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text("PID \(row.pid) · CPU \(row.cpuPercent.map { Format.percent1($0) } ?? "Unavailable") · Memory \(Format.bytes(row.memoryBytes)) · Threads \(row.threads)\(row.startTime.map { " · Started \(Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened))" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button(role: .destructive) { pendingQuit = row } label: {
+                    Label("Quit Process…", systemImage: "xmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
+                .help("Quit \(row.name) (asks first)")
+            } else {
+                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                Text("Selected process PID \(pid) is no longer running or could not be read.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+            }
+            Button { selectedPID = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Clear selection")
+                .accessibilityLabel("Clear process selection")
+        }
+        .padding(11)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(.primary.opacity(0.08)))
+    }
+
     private var embeddedContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             header
             Card(title: "Top processes by CPU", icon: "flame", accent: MP.processes) {
                 ProcessRows(rows: Array(rows.prefix(14)),
@@ -1579,7 +1759,7 @@ struct ProcessesView: View {
                             fraction: { ($0.cpuPercent ?? 0) / max(rows.first?.cpuPercent ?? 1, 1) },
                             accent: MP.processes)
             }
-        }.padding(20)
+        }.padding(16)
     }
 
     private func loadColor(_ row: ProcessInfoRow) -> Color {
@@ -1589,43 +1769,76 @@ struct ProcessesView: View {
 }
 
 
+/// App icon lookup with a small cache: GUI apps get their real icon,
+/// daemons/helpers get a generic gear. Keyed by PID + start time so a
+/// reused PID cannot show the previous process's icon.
+@MainActor
+enum ProcessIconCache {
+    private static var cache: [String: NSImage] = [:]
+    static func icon(for row: ProcessInfoRow, size: CGFloat = 18) -> NSImage {
+        let key = "\(row.pid)-\(row.startTime ?? 0)-\(Int(size))"
+        if let cached = cache[key] { return cached }
+        let source = NSRunningApplication(processIdentifier: row.pid)?.icon
+            ?? NSWorkspace.shared.icon(for: .unixExecutable)
+        // Cache a copy at display size so table cells do not repeatedly
+        // rescale large app icons during redraws.
+        let icon = (source.copy() as? NSImage) ?? source
+        icon.size = NSSize(width: size, height: size)
+        if cache.count > 480 { cache.removeAll() }
+        cache[key] = icon
+        return icon
+    }
+}
+
 /// The process table isolated as an Equatable view: SwiftUI skips
 /// re-rendering (and NSTableView re-diffing ~480 rows) while `rows`
-/// is unchanged between process samples.
+/// and selection are unchanged between process samples. Native Table
+/// columns are resizable; identity is PID, so refresh keeps selection
+/// and scroll position instead of rebuilding the list.
 private struct ProcessTable: View, Equatable {
     let rows: [ProcessInfoRow]
+    let selectedPID: Int32?
+    let onSelect: (Int32?) -> Void
     let onQuit: (ProcessInfoRow) -> Void
     nonisolated static func == (lhs: ProcessTable, rhs: ProcessTable) -> Bool {
-        lhs.rows == rhs.rows
+        lhs.rows == rhs.rows && lhs.selectedPID == rhs.selectedPID
     }
     var body: some View {
-        Table(rows) {
+        Table(rows, selection: Binding(
+            get: { selectedPID.map { Set([$0]) } ?? [] },
+            set: { onSelect($0.first) })) {
             TableColumn("Name") { row in
                 HStack(spacing: 8) {
+                    Image(nsImage: ProcessIconCache.icon(for: row))
+                        .frame(width: 18, height: 18)
                     Circle().fill(loadColor(row)).frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
                     Text(row.name).lineLimit(1)
                 }
-            }
+                .help("\(row.name) · PID \(row.pid)")
+            }.width(min: 220, ideal: 340, max: 720)
             TableColumn("PID") { Text(String($0.pid)).monospacedDigit()
-                .foregroundStyle(.secondary) }.width(64)
+                .foregroundStyle(.secondary) }.width(min: 56, ideal: 68, max: 110)
             TableColumn("CPU") { row in
                 HStack(spacing: 8) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.primary.opacity(0.08))
-                            Capsule().fill(MP.processes)
-                                .frame(width: max(geo.size.width
-                                    * CGFloat(min((row.cpuPercent ?? 0) / 100, 1)), 3))
-                        }
+                    // Fixed-width bar, no GeometryReader: a GeometryReader
+                    // inside a Table cell inflates the table's ideal
+                    // size and re-layouts on every cell redraw.
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.primary.opacity(0.08))
+                        Capsule().fill(MP.processes)
+                            .frame(width: row.cpuPercent.map {
+                                max(56 * CGFloat(min($0 / 100, 1)), $0 > 0 ? 3 : 0)
+                            } ?? 0)
                     }.frame(width: 56, height: 6)
-                    Text(Format.percent1(row.cpuPercent)).monospacedDigit()
-                        .fontWeight(.semibold)
+                    Text(row.cpuPercent.map { Format.percent1($0) } ?? "Unavailable")
+                        .monospacedDigit().fontWeight(.semibold)
                 }
-            }.width(140)
+            }.width(min: 130, ideal: 150, max: 220)
             TableColumn("Memory") { Text(Format.bytes($0.memoryBytes)).monospacedDigit() }
-                .width(96)
+                .width(min: 84, ideal: 104, max: 170)
             TableColumn("Threads") { Text(String($0.threads)).monospacedDigit()
-                .foregroundStyle(.secondary) }.width(72)
+                .foregroundStyle(.secondary) }.width(min: 64, ideal: 78, max: 130)
             TableColumn("") { row in
                 Button(role: .destructive) { onQuit(row) } label: {
                     Image(systemName: "xmark.circle")
@@ -1634,11 +1847,11 @@ private struct ProcessTable: View, Equatable {
                 .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
                 .help("Quit \(row.name) (asks first)")
                 .accessibilityLabel("Quit \(row.name), PID \(row.pid)")
-            }.width(36)
+            }.width(min: 36, ideal: 40, max: 56)
         }
     }
     private func loadColor(_ row: ProcessInfoRow) -> Color {
-        let cpu = row.cpuPercent ?? 0
+        guard let cpu = row.cpuPercent else { return .secondary }
         return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
     }
 }
@@ -1648,6 +1861,7 @@ private struct ProcessTable: View, Equatable {
 struct AlertsView: View {
     var embedded = false
     @EnvironmentObject var monitor: Monitor
+    @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var confirmClearAlerts = false
     @State private var confirmClearHistory = false
     @State private var rangeHours = 1.0
@@ -1663,7 +1877,7 @@ struct AlertsView: View {
         DetailPage(embedded: embedded, title: "Alerts & History") {
             HeroHeader(icon: "bell.fill", title: "Alerts & History",
                        subtitle: monitor.paused ? "Monitoring paused — alerts are not being evaluated"
-                           : monitor.overallStatus == .notEnoughData ? "Not enough data yet to judge"
+                           : monitor.overallStatus == .notEnoughData ? "Insufficient data to judge"
                            : monitor.overallStatus == .stale ? "Data may be stale"
                            : monitor.alerts.isEmpty ? "Everything looks normal right now"
                            : "\(monitor.alerts.count) thing(s) need attention",
@@ -1759,13 +1973,16 @@ struct AlertsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             ChartCard(title: "CPU % history", icon: "cpu",
-                      values: ranged.compactMap(\.cpuPercent), color: MP.cpu, fixedMax: 100,
+                      points: ranged.map { HistoryPoint(date: $0.date, value: $0.cpuPercent) },
+                      color: MP.cpu, fixedMax: 100, expectedInterval: monitor.refreshInterval * 5,
                       format: { Format.percent($0) })
             ChartCard(title: "CPU temperature history", icon: "thermometer",
-                      values: ranged.compactMap(\.cpuTempCelsius), color: MP.sensors,
-                      format: { Format.temperature(celsius: $0, fahrenheit: false) })
+                      points: ranged.map { HistoryPoint(date: $0.date, value: $0.cpuTempCelsius) },
+                      color: MP.sensors, expectedInterval: monitor.refreshInterval * 5,
+                      format: { Format.temperature(celsius: $0, fahrenheit: fahrenheit) })
             ChartCard(title: "Memory % history", icon: "memorychip",
-                      values: ranged.compactMap(\.memoryPercent), color: MP.memory, fixedMax: 100,
+                      points: ranged.map { HistoryPoint(date: $0.date, value: $0.memoryPercent) },
+                      color: MP.memory, fixedMax: 100, expectedInterval: monitor.refreshInterval * 5,
                       format: { Format.percent($0) })
             Card(title: "Export", icon: "square.and.arrow.up", accent: .indigo) {
                 HStack(spacing: 10) {
@@ -1819,7 +2036,7 @@ struct SystemView: View {
                                  color: MP.memory),
                         HeroChip(icon: "battery.75",
                                  text: monitor.battery.present
-                                     ? "Battery \(Format.percent(monitor.battery.percent))" : "Desktop",
+                                     ? "Battery \(monitor.battery.percent.map { Format.percent($0) } ?? "Unavailable")" : "Desktop",
                                  color: MP.battery),
                        ])
             TileGrid {
@@ -1828,13 +2045,13 @@ struct SystemView: View {
                 StatTile(icon: "cpu", label: "Processor", value: shortCPU(s.cpuName),
                          sub: "\(s.cores) logical cores", accent: MP.cpu)
                 StatTile(icon: "memorychip", label: "Memory", value: Format.bytes(s.memoryTotal),
-                         sub: "\(Format.percent(monitor.memory.usedPercent)) used now",
+                         sub: "\(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable") used now",
                          accent: MP.memory)
                 StatTile(icon: "apple.logo", label: "macOS", value: shortOS(s.osVersion),
                          sub: s.osVersion, accent: .indigo)
                 StatTile(icon: "internaldrive", label: "Storage free",
                          value: Format.bytes(monitor.volumes.first?.free),
-                         sub: monitor.volumes.first?.name ?? "—", accent: MP.storage)
+                         sub: monitor.volumes.first?.name ?? "Unavailable", accent: MP.storage)
                 StatTile(icon: "clock.fill", label: "Uptime",
                          value: Format.duration(seconds: s.uptime),
                          sub: "since last restart", accent: .teal)

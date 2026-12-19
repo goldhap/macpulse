@@ -27,8 +27,21 @@ final class CoreTests: XCTestCase {
         for v in [1.0, 2, 3, 4] { h.append(v) }
         XCTAssertEqual(h.values, [2, 3, 4])
         h.append(.nan)
-        XCTAssertEqual(h.values, [2, 3, 4])
-        XCTAssertEqual(h.last, 4)
+        XCTAssertEqual(h.values, [3, 4])
+        XCTAssertNil(h.last) // NaN is an explicit gap, never data
+    }
+    func testHistoryBufferKeepsTimestampsAndGaps() {
+        var h = HistoryBuffer(capacity: 10)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        h.append(10, at: t0)
+        h.append(nil, at: t0.addingTimeInterval(120))
+        h.append(30, at: t0.addingTimeInterval(240))
+        XCTAssertEqual(h.points.count, 3)
+        XCTAssertNil(h.points[1].value)
+        XCTAssertEqual(h.values, [10, 30])
+        XCTAssertEqual(h.duration, 240)
+        XCTAssertEqual(h.periodLabel, "Last ~4 min")
+        XCTAssertEqual(h.last, 30)
     }
     func testHealthThresholds() {
         XCTAssertEqual(AlertLogic.cpuHealth(percent: 50), .normal)
