@@ -241,5 +241,5 @@ manual fan speeds at your own risk.
 
 <p align="center">
   Built with SwiftUI · Local-first · Honest data<br>
-  <sub>MacPulse v0.7.3 · macOS 14+ · Intel + Apple Silicon</sub>
+  <sub>MacPulse v0.7.4 · macOS 14+ · Intel + Apple Silicon</sub>
 </p>

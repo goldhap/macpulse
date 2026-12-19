@@ -305,7 +305,7 @@ struct SettingsView: View {
     @AppStorage("historyRetentionHours") private var retentionHours = 24.0
     @AppStorage("dashboardDensity") private var dashboardDensity = "comfortable"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin: Bool?
     @State private var tab: Int
     @State private var confirmReset = false
 
@@ -485,14 +485,27 @@ struct SettingsView: View {
                 }
             }
             section("General", "gearshape.fill", .gray) {
-                toggleRow("Launch at login", "power", .green, $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
+                // Reading ServiceManagement can block on an XPC reply. Only
+                // query it when General opens. Initial reads must never register.
+                toggleRow("Launch at login", "power", .green, Binding(
+                    get: { launchAtLogin ?? false },
+                    set: { enabled in
                         do {
                             if enabled { try SMAppService.mainApp.register() }
                             else { try SMAppService.mainApp.unregister() }
+                            launchAtLogin = enabled
                         } catch {
                             launchAtLogin = SMAppService.mainApp.status == .enabled
                         }
+                    }))
+                    .disabled(launchAtLogin == nil)
+                    .task {
+                        if embedded { return }
+                        launchAtLogin = nil
+                        let enabled = await Task.detached(priority: .utility) {
+                            SMAppService.mainApp.status == .enabled
+                        }.value
+                        if !Task.isCancelled { launchAtLogin = enabled }
                     }
                 Divider().opacity(0.45)
                 Button(role: .destructive) { confirmReset = true } label: {
