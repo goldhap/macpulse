@@ -226,10 +226,18 @@ final class FanController {
         guard smc.available else { return (false, "SMC unavailable") }
         var ok = true
         for i in 0..<fanCount() {
-            if smc.double("F\(i)Md").map({ Int($0) }) != 0 {
-                if !smc.write("F\(i)Md", value: 0) { ok = false }
+            // T2 SMC mode changes land asynchronously: a single write +
+            // immediate read-back can still show mode=1 (observed live
+            // 2026-12-19, disconnect restore ok=false). Re-assert and
+            // re-read, mirroring the setFan sequence.
+            var restored = false
+            for _ in 0..<6 {
+                if smc.double("F\(i)Md").map({ Int($0) }) == 0 { restored = true; break }
+                _ = smc.write("F\(i)Md", value: 0)
+                Thread.sleep(forTimeInterval: 0.5)
             }
-            if smc.double("F\(i)Md").map({ Int($0) }) != 0 { ok = false }
+            if !restored && smc.double("F\(i)Md").map({ Int($0) }) == 0 { restored = true }
+            if !restored { ok = false }
         }
         manualFans.removeAll()
         manualTargets.removeAll()
