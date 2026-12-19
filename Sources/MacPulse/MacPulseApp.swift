@@ -3,14 +3,18 @@ import ServiceManagement
 import MacPulseCore
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case overview = "Overview", cpu = "CPU", memory = "Memory", storage = "Storage"
-    case network = "Network", battery = "Battery", processes = "Processes", system = "System"
+    case overview = "Overview", cpu = "CPU", memory = "Memory", sensors = "Sensors & Fans"
+    case gpu = "GPU", storage = "Storage", network = "Network", battery = "Battery"
+    case processes = "Processes", alerts = "Alerts & History", system = "System"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.50percent"
         case .cpu: return "cpu"
         case .memory: return "memorychip"
+        case .sensors: return "thermometer"
+        case .gpu: return "gpu"
+        case .alerts: return "bell"
         case .storage: return "internaldrive"
         case .network: return "network"
         case .battery: return "battery.75"
@@ -31,6 +35,11 @@ struct MacPulseApp: App {
     @AppStorage("menuShowMemory") private var menuShowMemory = true
     @AppStorage("menuShowNetwork") private var menuShowNetwork = false
     @AppStorage("menuShowBattery") private var menuShowBattery = false
+    @AppStorage("menuShowTemp") private var menuShowTemp = false
+    @AppStorage("menuShowFan") private var menuShowFan = false
+    @AppStorage("menuShowGPU") private var menuShowGPU = false
+    @AppStorage("menuOrder") private var menuOrder = "cpu,memory,temp,fan,gpu,network,battery"
+    @AppStorage("useFahrenheit") private var fahrenheit = false
 
     var body: some Scene {
         WindowGroup(id: "main") {
@@ -39,6 +48,10 @@ struct MacPulseApp: App {
                 .preferredColorScheme(appearance == "light" ? .light
                                       : appearance == "dark" ? .dark : nil)
                 .onAppear { monitor.start() }
+                .onReceive(NotificationCenter.default.publisher(
+                    for: NSApplication.willTerminateNotification)) { _ in
+                    monitor.savePersisted()
+                }
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -59,14 +72,32 @@ struct MacPulseApp: App {
     }
 
     private var menuLabel: String {
+        let known = ["cpu", "memory", "temp", "fan", "gpu", "network", "battery"]
         var parts: [String] = []
-        if menuShowCPU { parts.append("CPU \(Format.percent(monitor.cpu.totalPercent))") }
-        if menuShowMemory { parts.append("MEM \(Format.percent(monitor.memory.usedPercent))") }
-        if menuShowNetwork {
-            parts.append("↓\(Format.bytesPerSecond(monitor.network.downBytesPerSec))")
-        }
-        if menuShowBattery, monitor.battery.present {
-            parts.append("\(Format.percent(monitor.battery.percent))\(monitor.battery.isCharging ? "⚡" : "")")
+        for item in OrderLogic.resolve(stored: menuOrder, known: known) {
+            switch item {
+            case "cpu" where menuShowCPU:
+                parts.append("CPU \(Format.percent(monitor.cpu.totalPercent))")
+            case "memory" where menuShowMemory:
+                parts.append("MEM \(Format.percent(monitor.memory.usedPercent))")
+            case "temp" where menuShowTemp:
+                if let t = monitor.thermal.cpuTemp {
+                    parts.append(Format.temperature(celsius: t, fahrenheit: fahrenheit))
+                }
+            case "fan" where menuShowFan:
+                if let rpm = monitor.thermal.fans.first?.rpm {
+                    parts.append("\(Int(rpm)) RPM")
+                }
+            case "gpu" where menuShowGPU:
+                if let util = monitor.gpus.compactMap(\.utilizationPercent).max() {
+                    parts.append("GPU \(Format.percent(util))")
+                }
+            case "network" where menuShowNetwork:
+                parts.append("↓\(Format.bytesPerSecond(monitor.network.downBytesPerSec))")
+            case "battery" where menuShowBattery && monitor.battery.present:
+                parts.append("\(Format.percent(monitor.battery.percent))\(monitor.battery.isCharging ? "⚡" : "")")
+            default: break
+            }
         }
         return parts.isEmpty ? "◉" : parts.joined(separator: "  ")
     }
@@ -97,6 +128,9 @@ struct ContentView: View {
             case .overview: OverviewView()
             case .cpu: CPUView()
             case .memory: MemoryView()
+            case .sensors: SensorsView()
+            case .gpu: GPUView()
+            case .alerts: AlertsView()
             case .storage: StorageView()
             case .network: NetworkView()
             case .battery: BatteryView()
@@ -138,19 +172,51 @@ struct SettingsView: View {
     @ObservedObject var monitor: Monitor
     @AppStorage("refreshInterval") private var refreshInterval = 2.0
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("useFahrenheit") private var fahrenheit = false
     @AppStorage("menuShowCPU") private var menuShowCPU = true
     @AppStorage("menuShowMemory") private var menuShowMemory = true
     @AppStorage("menuShowNetwork") private var menuShowNetwork = false
     @AppStorage("menuShowBattery") private var menuShowBattery = false
+    @AppStorage("menuShowTemp") private var menuShowTemp = false
+    @AppStorage("menuShowFan") private var menuShowFan = false
+    @AppStorage("menuShowGPU") private var menuShowGPU = false
+    @AppStorage("menuOrder") private var menuOrder = "cpu,memory,temp,fan,gpu,network,battery"
+    @AppStorage("cardOrder") private var cardOrder = "cpu,memory,sensors,battery,storage,network,gpu,processes"
     @AppStorage("showCPUCard") private var showCPUCard = true
     @AppStorage("showMemoryCard") private var showMemoryCard = true
     @AppStorage("showBatteryCard") private var showBatteryCard = true
     @AppStorage("showStorageCard") private var showStorageCard = true
     @AppStorage("showNetworkCard") private var showNetworkCard = true
+    @AppStorage("showSensorsCard") private var showSensorsCard = true
+    @AppStorage("showGPUCard") private var showGPUCard = true
+    @AppStorage("historyRetentionHours") private var retentionHours = 24.0
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var confirmReset = false
 
+    private var alertBinding: Binding<AlertConfig> {
+        Binding(get: { monitor.alertConfig }, set: { monitor.alertConfig = $0 })
+    }
+
     var body: some View {
+        TabView {
+            generalTab.tabItem { Label("General", systemImage: "gearshape") }
+            menuBarTab.tabItem { Label("Menu Bar", systemImage: "menubar.rectangle") }
+            dashboardTab.tabItem { Label("Dashboard", systemImage: "square.grid.2x2") }
+            alertsTab.tabItem { Label("Alerts", systemImage: "bell") }
+        }
+        .frame(width: 520, height: 600)
+        .confirmationDialog("Reset all MacPulse settings?", isPresented: $confirmReset) {
+            Button("Reset", role: .destructive) {
+                if let domain = Bundle.main.bundleIdentifier {
+                    UserDefaults.standard.removePersistentDomain(forName: domain)
+                }
+                monitor.restartTimer()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var generalTab: some View {
         Form {
             Section("Monitoring") {
                 Picker("Refresh every", selection: $refreshInterval) {
@@ -161,28 +227,24 @@ struct SettingsView: View {
                 .onChange(of: refreshInterval) { monitor.restartTimer() }
                 Toggle("Pause monitoring", isOn: Binding(
                     get: { monitor.paused }, set: { monitor.setPaused($0) }))
-            }
-            Section("Menu bar") {
-                Toggle("CPU", isOn: $menuShowCPU)
-                Toggle("Memory", isOn: $menuShowMemory)
-                Toggle("Network download", isOn: $menuShowNetwork)
-                Toggle("Battery", isOn: $menuShowBattery)
-                Text("If space is tight (notch), turn items off — the popover always shows everything.")
+                Picker("Keep history for", selection: $retentionHours) {
+                    Text("1 hour").tag(1.0)
+                    Text("6 hours").tag(6.0)
+                    Text("24 hours").tag(24.0)
+                    Text("7 days").tag(168.0)
+                }
+                Text("History is stored only on this Mac (Application Support/MacPulse). Export or clear it in Alerts & History.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Dashboard cards") {
-                Toggle("CPU", isOn: $showCPUCard)
-                Toggle("Memory", isOn: $showMemoryCard)
-                Toggle("Battery", isOn: $showBatteryCard)
-                Toggle("Storage", isOn: $showStorageCard)
-                Toggle("Network", isOn: $showNetworkCard)
-            }
-            Section("General") {
+            Section("Units & appearance") {
+                Toggle("Temperatures in Fahrenheit", isOn: $fahrenheit)
                 Picker("Appearance", selection: $appearance) {
                     Text("System").tag("system")
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
+            }
+            Section("General") {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
                         do {
@@ -195,20 +257,97 @@ struct SettingsView: View {
                 Button("Reset settings…", role: .destructive) { confirmReset = true }
             }
             Section("About") {
-                Text("MacPulse Phase 1 — local-first, no analytics. Sensors/fans/GPU/SMART in Phase 2; fan control, alerts and export in Phase 3.")
+                Text("MacPulse — local-first, no analytics, no accounts. Sensors/fans/GPU/SMART use undocumented SMC/IOKit interfaces, documented in the README. Manual fan control is disabled until a privileged helper is installed and verified (docs/FAN-CONTROL.md).")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }
-        .formStyle(.grouped)
-        .frame(width: 460, height: 560)
-        .confirmationDialog("Reset all MacPulse settings?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) {
-                if let domain = Bundle.main.bundleIdentifier {
-                    UserDefaults.standard.removePersistentDomain(forName: domain)
-                }
-                monitor.restartTimer()
+        }.formStyle(.grouped)
+    }
+
+    private func orderRows(order: Binding<String>, known: [String],
+                           labels: [String: String]) -> some View {
+        let resolved = OrderLogic.resolve(stored: order.wrappedValue, known: known)
+        return ForEach(resolved, id: \.self) { item in
+            HStack {
+                Text(labels[item] ?? item)
+                Spacer()
+                Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: -1)
+                    .joined(separator: ",") } label: { Image(systemName: "chevron.up") }
+                    .buttonStyle(.borderless).help("Move up")
+                Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: 1)
+                    .joined(separator: ",") } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(.borderless).help("Move down")
             }
-            Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private var menuBarTab: some View {
+        Form {
+            Section("Show in menu bar") {
+                Toggle("CPU", isOn: $menuShowCPU)
+                Toggle("Memory", isOn: $menuShowMemory)
+                Toggle("CPU temperature", isOn: $menuShowTemp)
+                Toggle("Fan speed", isOn: $menuShowFan)
+                Toggle("GPU (when reported)", isOn: $menuShowGPU)
+                Toggle("Network download", isOn: $menuShowNetwork)
+                Toggle("Battery", isOn: $menuShowBattery)
+                Text("Unavailable metrics are omitted, never shown as zero. If space is tight (notch), turn items off — the popover always shows everything.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Order") {
+                orderRows(order: $menuOrder,
+                          known: ["cpu", "memory", "temp", "fan", "gpu", "network", "battery"],
+                          labels: ["cpu": "CPU", "memory": "Memory", "temp": "Temperature",
+                                   "fan": "Fan", "gpu": "GPU", "network": "Network",
+                                   "battery": "Battery"])
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var dashboardTab: some View {
+        Form {
+            Section("Show cards") {
+                Toggle("CPU", isOn: $showCPUCard)
+                Toggle("Memory", isOn: $showMemoryCard)
+                Toggle("Sensors & Fans", isOn: $showSensorsCard)
+                Toggle("Battery", isOn: $showBatteryCard)
+                Toggle("Storage", isOn: $showStorageCard)
+                Toggle("Network", isOn: $showNetworkCard)
+                Toggle("GPU", isOn: $showGPUCard)
+            }
+            Section("Card order") {
+                orderRows(order: $cardOrder,
+                          known: ["cpu", "memory", "sensors", "battery", "storage",
+                                  "network", "gpu", "processes"],
+                          labels: ["cpu": "CPU", "memory": "Memory",
+                                   "sensors": "Sensors & Fans", "battery": "Battery",
+                                   "storage": "Storage", "network": "Network",
+                                   "gpu": "GPU", "processes": "Top processes"])
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var alertsTab: some View {
+        Form {
+            Section("Alerts") {
+                Toggle("Enable alerts", isOn: alertBinding.enabled)
+                Stepper("CPU sustained ≥ \(Int(alertBinding.wrappedValue.cpuPercent))%",
+                        value: alertBinding.cpuPercent, in: 50...100, step: 5)
+                Stepper("for \(Int(alertBinding.wrappedValue.cpuSustainSeconds)) seconds",
+                        value: alertBinding.cpuSustainSeconds, in: 10...600, step: 10)
+                Stepper("Temperature ≥ \(Int(alertBinding.wrappedValue.temperatureCelsius))°C",
+                        value: alertBinding.temperatureCelsius, in: 60...110, step: 1)
+                Toggle("Memory pressure critical", isOn: alertBinding.memoryPressureCritical)
+                Stepper("Storage free < \(Int(alertBinding.wrappedValue.storageFreePercent))%",
+                        value: alertBinding.storageFreePercent, in: 1...50, step: 1)
+                Stepper("Battery ≤ \(Int(alertBinding.wrappedValue.batteryPercent))% (not charging)",
+                        value: alertBinding.batteryPercent, in: 5...50, step: 5)
+                Toggle("Drive SMART warning", isOn: alertBinding.smartWarning)
+                Text("Each alert fires once when its condition starts, then stays quiet while it continues (30-minute cooldown). Fired alerts are kept in Alerts & History even if notifications are denied.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Enable notifications…") { monitor.requestNotificationPermission() }
+                Text("Permission is requested only here or when the first alert fires — never at launch.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
     }
 }

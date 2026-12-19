@@ -47,3 +47,88 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(AlertLogic.shouldNotify(previous: .high, current: .normal))
     }
 }
+
+final class Phase23CoreTests: XCTestCase {
+    func testAlertEngineDedupeAndCooldown() {
+        var engine = AlertEngine()
+        var cfg = AlertConfig(); cfg.cooldownSeconds = 1800; cfg.cpuSustainSeconds = 60
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let hot: [AlertKind: (Bool, String, String)] = [.temperature: (true, "Hot", "x")]
+        XCTAssertEqual(engine.evaluate(now: t0, config: cfg, cpuPercent: 10, conditions: hot).count, 1)
+        // Still hot: no repeat.
+        XCTAssertEqual(engine.evaluate(now: t0.addingTimeInterval(60), config: cfg,
+                                       cpuPercent: 10, conditions: hot).count, 0)
+        // Clears, then hot again inside cooldown: still quiet.
+        _ = engine.evaluate(now: t0.addingTimeInterval(120), config: cfg, cpuPercent: 10,
+                            conditions: [.temperature: (false, "", "")])
+        XCTAssertEqual(engine.evaluate(now: t0.addingTimeInterval(180), config: cfg,
+                                       cpuPercent: 10, conditions: hot).count, 0)
+        // After cooldown and a clear in between: fires again.
+        _ = engine.evaluate(now: t0.addingTimeInterval(1900), config: cfg, cpuPercent: 10,
+                            conditions: [.temperature: (false, "", "")])
+        XCTAssertEqual(engine.evaluate(now: t0.addingTimeInterval(1960), config: cfg,
+                                       cpuPercent: 10, conditions: hot).count, 1)
+    }
+    func testAlertEngineCPUSustainAndDisabled() {
+        var engine = AlertEngine()
+        var cfg = AlertConfig(); cfg.cpuPercent = 90; cfg.cpuSustainSeconds = 60
+        let t0 = Date(timeIntervalSince1970: 2_000_000)
+        XCTAssertTrue(engine.evaluate(now: t0, config: cfg, cpuPercent: 99, conditions: [:]).isEmpty)
+        XCTAssertTrue(engine.evaluate(now: t0.addingTimeInterval(30), config: cfg,
+                                      cpuPercent: 99, conditions: [:]).isEmpty)
+        XCTAssertEqual(engine.evaluate(now: t0.addingTimeInterval(61), config: cfg,
+                                       cpuPercent: 99, conditions: [:]).first?.kind, .cpu)
+        cfg.enabled = false
+        var engine2 = AlertEngine()
+        XCTAssertTrue(engine2.evaluate(now: t0, config: cfg, cpuPercent: 99,
+                                       conditions: [.battery: (true, "Low", "x")]).isEmpty)
+    }
+    func testHistoryPruneAndRange() {
+        let now = Date(timeIntervalSince1970: 3_000_000)
+        let samples = (0..<10).map { MetricSample(date: now.addingTimeInterval(Double($0 - 9) * 3600)) }
+        XCTAssertEqual(HistoryLogic.prune(samples, now: now, retentionHours: 6).count, 7)
+        XCTAssertEqual(HistoryLogic.inRange(samples, now: now, hours: 1).count, 2)
+        XCTAssertEqual(HistoryLogic.prune(samples, now: now, retentionHours: 1000, maxCount: 3).count, 3)
+    }
+    func testExportMissingValuesStayEmpty() {
+        let sample = MetricSample(date: Date(timeIntervalSince1970: 0), cpuPercent: 12.5)
+        let csv = Exporter.csv([sample])
+        XCTAssertTrue(csv.hasPrefix("timestamp_iso8601,cpu_percent"))
+        XCTAssertTrue(csv.contains("12.50"))
+        XCTAssertFalse(csv.contains(",0.00")) // missing != zero
+        let json = Exporter.json([sample])
+        XCTAssertTrue(json.contains("\"cpuPercent\" : 12.5"))
+        XCTAssertFalse(json.contains("batteryPercent"))
+    }
+    func testFanControlValidation() {
+        XCTAssertEqual(FanControlLogic.clampedRPM(requested: 100, minRPM: 1800, maxRPM: 5600), 1800)
+        XCTAssertEqual(FanControlLogic.clampedRPM(requested: 9999, minRPM: 1800, maxRPM: 5600), 5600)
+        XCTAssertEqual(FanControlLogic.clampedRPM(requested: 3000, minRPM: 1800, maxRPM: 5600), 3000)
+        XCTAssertNil(FanControlLogic.clampedRPM(requested: 3000, minRPM: 5600, maxRPM: 1800))
+        XCTAssertNil(FanControlLogic.clampedRPM(requested: .nan, minRPM: 1800, maxRPM: 5600))
+        XCTAssertTrue(FanControlLogic.mayEnableManual(cpuTempCelsius: 60))
+        XCTAssertFalse(FanControlLogic.mayEnableManual(cpuTempCelsius: 101))
+        XCTAssertFalse(FanControlLogic.mayEnableManual(cpuTempCelsius: nil))
+    }
+    func testOrderLogic() {
+        XCTAssertEqual(OrderLogic.resolve(stored: "b,a,b,x", known: ["a", "b", "c"]),
+                       ["b", "a", "c"])
+        XCTAssertEqual(OrderLogic.resolve(stored: "", known: ["a", "b"]), ["a", "b"])
+        XCTAssertEqual(OrderLogic.move(["a", "b", "c"], item: "b", by: -1), ["b", "a", "c"])
+        XCTAssertEqual(OrderLogic.move(["a", "b", "c"], item: "a", by: -1), ["a", "b", "c"])
+        XCTAssertEqual(OrderLogic.move(["a", "b", "c"], item: "c", by: 1), ["a", "b", "c"])
+    }
+    func testSensorSanity() {
+        XCTAssertEqual(SensorLogic.plausibleTemperature(54.1), 54.1)
+        XCTAssertNil(SensorLogic.plausibleTemperature(0.91)) // bogus TC0T on MBP16,1
+        XCTAssertNil(SensorLogic.plausibleTemperature(200))
+        XCTAssertNil(SensorLogic.plausibleTemperature(nil))
+        XCTAssertEqual(SensorLogic.plausibleRPM(1848), 1848)
+        XCTAssertNil(SensorLogic.plausibleRPM(-1))
+    }
+    func testAlertConfigRoundTrip() throws {
+        var cfg = AlertConfig(); cfg.temperatureCelsius = 88; cfg.enabled = false
+        let data = try JSONEncoder().encode(cfg)
+        XCTAssertEqual(try JSONDecoder().decode(AlertConfig.self, from: data), cfg)
+    }
+}

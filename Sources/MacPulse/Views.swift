@@ -116,6 +116,10 @@ struct OverviewView: View {
     @AppStorage("showBatteryCard") var showBattery = true
     @AppStorage("showStorageCard") var showStorage = true
     @AppStorage("showNetworkCard") var showNetwork = true
+    @AppStorage("showSensorsCard") var showSensors = true
+    @AppStorage("showGPUCard") var showGPU = true
+    @AppStorage("cardOrder") var cardOrder = "cpu,memory,sensors,battery,storage,network,gpu,processes"
+    @AppStorage("useFahrenheit") var fahrenheit = false
 
     var body: some View {
         ScrollView {
@@ -123,15 +127,21 @@ struct OverviewView: View {
                 header
                 if !monitor.alerts.isEmpty { alertsCard }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
-                    if showCPU { cpuCard }
-                    if showMemory { memoryCard }
-                    if showBattery { batteryCard }
-                    if showStorage { storageCard }
-                    if showNetwork { networkCard }
-                    topProcessesCard
+                    ForEach(OrderLogic.resolve(stored: cardOrder,
+                        known: ["cpu", "memory", "sensors", "battery", "storage",
+                                "network", "gpu", "processes"]), id: \.self) { card in
+                        switch card {
+                        case "cpu": if showCPU { cpuCard }
+                        case "memory": if showMemory { memoryCard }
+                        case "sensors": if showSensors { sensorsCard }
+                        case "battery": if showBattery { batteryCard }
+                        case "storage": if showStorage { storageCard }
+                        case "network": if showNetwork { networkCard }
+                        case "gpu": if showGPU { gpuCard }
+                        default: topProcessesCard
+                        }
+                    }
                 }
-                Text("Sensors, fans, GPU and SMART health arrive in Phase 2. Fan control, alerts and export in Phase 3.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             .padding(18)
         }
@@ -238,6 +248,49 @@ struct OverviewView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+    private var sensorsCard: some View {
+        Card(title: "Sensors & Fans", icon: "thermometer",
+             health: !monitor.thermal.smcAvailable ? .unavailable
+                : (monitor.thermal.hottest?.celsius ?? 0) >= monitor.alertConfig.temperatureCelsius
+                    ? .high : .normal) {
+            if monitor.thermal.smcAvailable {
+                BigValue(value: Format.temperature(celsius: monitor.thermal.cpuTemp,
+                                                   fahrenheit: fahrenheit),
+                         caption: "CPU temperature")
+                Sparkline(values: monitor.tempHistory.values, color: .red).frame(height: 36)
+                ForEach(monitor.thermal.fans) { fan in
+                    Text("Fan \(fan.index + 1): \(fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable") · \(fan.mode == 0 ? "Automatic" : fan.mode == 1 ? "Manual" : "Mode unknown")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if monitor.thermal.fans.isEmpty {
+                    Text("No fans reported.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("SMC unavailable on this Mac — temperatures and fans cannot be read.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var gpuCard: some View {
+        Card(title: "GPU", icon: "gpu",
+             health: monitor.gpus.compactMap(\.utilizationPercent).isEmpty ? .unavailable : .normal) {
+            if monitor.gpus.isEmpty {
+                Text("No GPU statistics reported.").foregroundStyle(.secondary)
+            }
+            ForEach(monitor.gpus) { gpu in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(gpu.name).font(.callout.weight(.medium))
+                    Text(gpu.utilizationPercent.map { "Utilization \(Format.percent($0))" }
+                         ?? "Utilization unavailable from this driver")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let used = gpu.vramUsedBytes {
+                        Text("Video memory \(Format.bytes(used))\(gpu.vramTotalBytes.map { " / \(Format.bytes($0))" } ?? "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
     private var topProcessesCard: some View {
         Card(title: "Top processes", icon: "list.bullet.rectangle") {
             ForEach(monitor.topCPU.prefix(4)) { p in
@@ -336,10 +389,50 @@ struct StorageView: View {
                                detail: "\(Format.percent(vol.usedPercent)) of \(Format.bytes(vol.total))")
                     }
                 }
-                Text("SMART health, wear and drive temperature arrive in Phase 2. Not every drive exposes SMART data.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Card(title: "Drive activity", icon: "arrow.up.arrow.down") {
+                    HStack(spacing: 24) {
+                        BigValue(value: Format.bytesPerSecond(monitor.diskReadBps), caption: "Read")
+                        BigValue(value: Format.bytesPerSecond(monitor.diskWriteBps), caption: "Write")
+                    }
+                    Text("All block storage devices combined (IOBlockStorageDriver counters).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                smartCard
             }.padding(18)
         }.navigationTitle("Storage")
+    }
+    private var smartCard: some View {
+        let smart = monitor.smart
+        return Card(title: "SMART health", icon: "heart.text.square",
+                    health: smart.status == nil ? .unavailable
+                        : smart.isWarning ? .high : .normal) {
+            if let status = smart.status {
+                BigValue(value: status,
+                         caption: "\(smart.mediaName ?? "Internal drive") (\(smart.device))")
+                if let t = smart.temperatureCelsius {
+                    row("Drive temperature", Format.temperature(celsius: t, fahrenheit: false))
+                }
+                if let used = smart.percentageUsed {
+                    row("Wear (percentage used)", Format.percent(used))
+                }
+                if let spare = smart.availableSparePercent {
+                    row("Available spare", Format.percent(spare))
+                }
+                if let hours = smart.powerOnHours { row("Power-on hours", String(hours)) }
+                if let errors = smart.mediaErrors { row("Media errors", String(errors)) }
+                if let at = smart.sampledAt {
+                    Text("Checked \(at.formatted(date: .omitted, time: .shortened)) via diskutil. Not every drive exposes SMART data; external drives often do not.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("SMART status unavailable for \(smart.device). The drive may not expose it, or diskutil could not read it.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack { Text(label).foregroundStyle(.secondary); Spacer(); Text(value).monospacedDigit() }
+            .font(.callout)
     }
 }
 
@@ -481,9 +574,8 @@ struct SystemView: View {
                         NSPasteboard.general.setString(text, forType: .string)
                     }
                 }
-                Card(title: "Coming in later phases", icon: "sparkles") {
-                    Text("Phase 2: temperature sensors, fan RPM, GPU usage, SMART drive health (via SMC/IOKit — undocumented interfaces, documented in README).")
-                    Text("Phase 3: safe fan control with privileged helper, threshold alerts with notifications, history export (CSV/JSON).")
+                Card(title: "Hardware access notes", icon: "info.circle") {
+                    Text("Temperatures/fans: SMC (undocumented). GPU: IOAccelerator statistics (undocumented). SMART: diskutil. Manual fan control is disabled until a privileged helper is installed and verified — see Sensors & Fans.")
                 }.font(.callout)
             }.padding(18)
         }.navigationTitle("System")
@@ -511,6 +603,17 @@ struct MenuPopoverView: View {
             Sparkline(values: monitor.cpuHistory.values, color: .blue, fixedMax: 100).frame(height: 30)
             popRow("memorychip", "Memory", Format.percent(monitor.memory.usedPercent))
             Sparkline(values: monitor.memoryHistory.values, color: .purple, fixedMax: 100).frame(height: 30)
+            if let t = monitor.thermal.cpuTemp {
+                popRow("thermometer", "CPU temp",
+                       Format.temperature(celsius: t, fahrenheit: false))
+            }
+            ForEach(monitor.thermal.fans) { fan in
+                popRow("fan", "Fan \(fan.index + 1)",
+                       fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable")
+            }
+            if let util = monitor.gpus.compactMap(\.utilizationPercent).max() {
+                popRow("gpu", "GPU", Format.percent(util))
+            }
             popRow("network", "Network",
                    "↓ \(Format.bytesPerSecond(monitor.network.downBytesPerSec))  ↑ \(Format.bytesPerSecond(monitor.network.upBytesPerSec))")
             if monitor.battery.present {

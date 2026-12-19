@@ -1,10 +1,10 @@
 # MacPulse
 
 A native macOS system monitor: dashboard + menu bar, local-first, honest data.
-Phase 1 of 3. Built for personal use on Prem's Mac (2019 16" Intel MacBook Pro,
+Phases 1–3 (fan control disabled, see below). Built for personal use on Prem's Mac (2019 16" Intel MacBook Pro,
 macOS 26), deployment target macOS 14+, universal Intel + Apple Silicon.
 
-## Phase 1 (this build)
+## Phase 1
 
 - **Overview dashboard** — status header, alerts area, live cards with history
   sparklines (CPU, memory, battery, storage, network, top processes).
@@ -74,24 +74,57 @@ never as zero or a guess. History gaps are not interpolated.
 - Process quit sends SIGTERM only after confirmation; MacPulse never kills
   processes automatically, and cannot quit itself or PID ≤ 1 from the UI.
 
-## Roadmap
+## Phase 2 (sensors, fans, GPU, SMART)
 
-- **Phase 2** — temperature sensors, fan RPM, GPU usage, SMART drive health.
-  These have **no documented public API** on macOS; they require SMC/IOKit
-  undocumented interfaces. They will be documented as such, capability-detected
-  at runtime, and unknown sensors will not be labelled as specific components.
-- **Phase 3** — manual fan control (privileged helper, explicit confirmation,
-  return-to-automatic, restore on exit/sleep where possible; disabled if safe
-  control can't be verified on the model), threshold alerts with notifications
-  + deduplication, persistent history with retention, CSV/JSON export.
+- **Sensors & Fans** — SMC temperatures (CPU proximity/PECI/diode, per-core,
+  GPU, battery, memory, Wi-Fi, PCH, heatpipe, palm rest, airflow) and fan
+  RPM/min/max/target/mode, with history. °C/°F setting. Implausible or absent
+  readings are hidden, never invented; unknown keys are not labelled.
+- **GPU** — per-accelerator utilization where the driver reports it (Intel
+  integrated + Apple Silicon do; the AMD Navi14 driver on MacBookPro16,1 does
+  not, and the UI says "unavailable" instead of guessing), video/system
+  memory in use, history.
+- **Storage** — disk read/write activity (all block devices), SMART status,
+  drive temperature, NVMe wear (percentage used), available spare,
+  power-on hours, media errors (via `diskutil`, checked every ~5 min).
 
-## Known limitations (Phase 1)
+These have **no documented public API** on macOS. Sources: AppleSMC user
+client (undocumented 80-byte struct, read-only), `IOAccelerator`
+`PerformanceStatistics` (undocumented), `IOBlockStorageDriver` statistics,
+and `/usr/sbin/diskutil info -plist` (`SMARTDeviceSpecificKeysMayVaryNotGuaranteed`
+— the name is the warning; every field is optional). All capability-detected
+at runtime.
 
-- No sensors/fans/GPU/SMART yet (Phase 2) — the UI says so instead of faking it.
-- Disk read/write activity not shown (no reliable unprivileged API chosen yet).
+## Phase 3 (alerts, history, export; fan control disabled)
+
+- **Alerts** — configurable thresholds (sustained CPU, temperature, memory
+  pressure critical, low storage, low battery, SMART warning), each fires
+  once when its condition starts, 30-minute cooldown, alert history kept
+  in-app. Notification permission is requested only when the first alert
+  fires or from Settings → Alerts, never at launch.
+- **History** — timestamped samples stored locally
+  (`~/Library/Application Support/MacPulse/history.json`), retention
+  1h/6h/24h/7d, chart ranges 15m–24h, clear with confirmation. Gaps are
+  gaps — never interpolated, never zero.
+- **Export** — CSV/JSON of the selected range via save panel. Contains only
+  timestamps + metric values; no process names, hostnames, IPs, or serials.
+  Missing values export as empty/null, not 0.
+- **Dashboard/menu bar** — cards and menu items can be shown/hidden and
+  reordered (Settings, up/down controls, persisted). Menu bar adds CPU
+  temperature, fan RPM, GPU %; unavailable metrics are omitted.
+- **Manual fan control: DISABLED.** Unprivileged SMC writes are rejected on
+  this Mac (verified 2026-12-19), so control needs a privileged helper
+  installed with Prem's admin approval. Safety logic (range clamp, refuse at
+  critical/unknown temperature) is implemented and unit-tested; design and
+  enablement checklist in `docs/FAN-CONTROL.md`. No simulated control.
+
+## Known limitations
+
+- AMD discrete GPU utilization unavailable (driver doesn't report it).
 - Per-process network usage not shown (needs reliable privileged accounting).
-- Dashboard card reorder is show/hide only; drag-reorder is planned.
-- History is in-memory (last ~4 minutes at 2 s); persistence is Phase 3.
+- SMART detail depends on the drive; external drives often expose none.
+- Sensor labels follow conventional SMC key naming; Apple does not document
+  them, so treat exact component attribution as best-effort.
 
 ## Verification (2026-12-19, MacBookPro16,1 Intel, macOS 26.5.2)
 
@@ -113,3 +146,25 @@ volume total matched `df` exactly, free uses
 it reads slightly higher than `df` Available). Unit tests: 6 passed.
 Idle cost: menu-bar-only ~0.2–0.5% CPU, ~55 MB footprint; window open
 ~2.2% CPU, ~63 MB footprint (RSS ~102 MB) on that Intel Mac.
+
+## Verification (Phase 2/3, 2026-12-19, same Mac)
+
+`--dump-metrics` now also prints sensors/fans/GPU/SMART. Checked that day:
+26 sensors (CPU proximity 61.6 °C, hottest TC0F 76.3 °C under build load,
+battery sensors ~32.8 °C vs AppleSmartBattery 30.7 °C), 2 fans
+(1827/1703 RPM, min 1836/1700, max 5616/5200, mode 0 = automatic),
+Intel GPU utilization 19% (matches `ioreg` Device Utilization %),
+AMD GPU utilization honestly nil, SMART Verified / 33.9 °C / 1% used /
+100% spare / 1394 power-on hours / 0 media errors (matches `diskutil`).
+Bogus TC0T (~0.9 °C) is filtered out. Unit tests: 14 passed (alert
+dedupe/cooldown/sustain, history retention, export missing-values,
+fan-control validation, ordering, sensor sanity, config round-trip).
+Settings persistence verified across relaunch (menu temp/Fahrenheit/card
+order written, app relaunched, values read back, then restored).
+Process-quit SIGTERM flow verified on MacPulse's own spawned `sleep`
+process only. History file written and reloaded. Idle: ~0.4% CPU by `ps`
+shortly after launch, ~52 MB footprint / ~72 MB RSS with window open.
+Screenshot still blocked over SSH (`screencapture`: "could not create
+image from display") — visual UI inspection, menu-bar popover interaction,
+dark-mode eyeball check, onboarding click-through, and sleep/wake remain
+untested; dark mode uses only semantic system colors by construction.

@@ -375,6 +375,13 @@ func dumpMetricsAndExit() -> Never {
     print("batteryPresent=\(bat.present) batteryPercent=\(d(bat.percent)) charging=\(bat.isCharging) onAC=\(bat.onAC) minutesRemaining=\(bat.minutesRemaining.map(String.init) ?? "nil") cycles=\(bat.cycleCount.map(String.init) ?? "nil") healthPercent=\(d(bat.healthPercent))")
     for v in vols { print("volume name=\(v.name) path=\(v.path) total=\(u(v.total)) free=\(u(v.free)) internal=\(v.isInternal)") }
     print("netDownBps=\(d(net.downBytesPerSec)) netUpBps=\(d(net.upBytesPerSec)) interfaces=\(net.interfaces.map { "\($0.name):\($0.ip ?? "-")" }.joined(separator: ","))")
+    let thermal = ThermalCollector().sample()
+    print("smcAvailable=\(thermal.smcAvailable) cpuTempC=\(d(thermal.cpuTemp)) hottest=\(thermal.hottest.map { "\($0.key):\(String(format: "%.1f", $0.celsius))" } ?? "nil") sensorCount=\(thermal.sensors.count)")
+    for sensor in thermal.sensors { print("sensor \(sensor.key) \(sensor.label) \(String(format: "%.2f", sensor.celsius))") }
+    for fan in thermal.fans { print("fan\(fan.index) rpm=\(d(fan.rpm)) min=\(d(fan.minRPM)) max=\(d(fan.maxRPM)) target=\(d(fan.targetRPM)) mode=\(fan.mode.map(String.init) ?? "nil")") }
+    for gpu in sampleGPUs() { print("gpu name=\(gpu.name) utilPercent=\(d(gpu.utilizationPercent)) vramUsed=\(u(gpu.vramUsedBytes)) vramTotal=\(u(gpu.vramTotalBytes)) sysMemUsed=\(u(gpu.systemMemoryUsedBytes))") }
+    let smart = sampleSMART()
+    print("smart device=\(smart.device) media=\(smart.mediaName ?? "nil") status=\(smart.status ?? "nil") tempC=\(d(smart.temperatureCelsius)) percentageUsed=\(d(smart.percentageUsed)) spare=\(d(smart.availableSparePercent)) powerOnHours=\(smart.powerOnHours.map(String.init) ?? "nil") mediaErrors=\(smart.mediaErrors.map(String.init) ?? "nil") warning=\(smart.isWarning)")
     print("processCount=\(procs.count)")
     for p in procs.sorted(by: { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }).prefix(5) {
         print("topCPU pid=\(p.pid) name=\(p.name) cpuPercent=\(d(p.cpuPercent)) memBytes=\(p.memoryBytes)")
