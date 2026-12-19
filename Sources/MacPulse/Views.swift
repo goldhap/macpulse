@@ -1,7 +1,22 @@
 import SwiftUI
 import MacPulseCore
 
-// MARK: - Design helpers
+// MARK: - Design system
+
+/// Shared visual tokens: one accent per metric, used consistently in cards,
+/// charts, sidebar and popover so the eye learns "blue = CPU" etc.
+enum MP {
+    static let cpu = Color.blue
+    static let memory = Color.purple
+    static let sensors = Color.red
+    static let fan = Color.cyan
+    static let battery = Color.green
+    static let storage = Color.indigo
+    static let network = Color.teal
+    static let gpu = Color.pink
+    static let processes = Color.orange
+    static let corner: CGFloat = 16
+}
 
 extension Health {
     var color: Color {
@@ -22,28 +37,80 @@ extension Health {
     }
 }
 
+/// Small coloured rounded-square icon, like System Settings / iStat.
+struct IconChip: View {
+    var icon: String
+    var color: Color
+    var size: CGFloat = 26
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: size * 0.52, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(colors: [color.opacity(0.85), color],
+                                       startPoint: .top, endPoint: .bottom),
+                        in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .shadow(color: color.opacity(0.35), radius: 3, y: 1)
+    }
+}
+
+struct HealthPill: View {
+    var health: Health
+    var body: some View {
+        Label(health.rawValue, systemImage: health.icon)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(health.color)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(health.color.opacity(0.13), in: Capsule())
+    }
+}
+
+/// Smooth area chart: Catmull-Rom curve, gradient fill, faint gridlines,
+/// glowing last point. Pure Canvas — no per-frame cost beyond redraw.
 struct Sparkline: View {
     var values: [Double]
     var color: Color = .accentColor
     var fixedMax: Double? = nil
     var body: some View {
         Canvas { ctx, size in
+            // Gridlines at 25/50/75%
+            for f in [0.25, 0.5, 0.75] {
+                var g = Path()
+                g.move(to: CGPoint(x: 0, y: size.height * f))
+                g.addLine(to: CGPoint(x: size.width, y: size.height * f))
+                ctx.stroke(g, with: .color(.primary.opacity(0.06)), lineWidth: 1)
+            }
             guard values.count > 1 else { return }
             let maxV = fixedMax ?? max(values.max() ?? 1, 1)
             let stepX = size.width / CGFloat(values.count - 1)
+            let pts: [CGPoint] = values.enumerated().map { i, v in
+                CGPoint(x: CGFloat(i) * stepX,
+                        y: size.height - CGFloat(min(max(v / maxV, 0), 1)) * (size.height - 6) - 3)
+            }
             var line = Path()
-            for (i, v) in values.enumerated() {
-                let x = CGFloat(i) * stepX
-                let y = size.height - CGFloat(min(v / maxV, 1)) * (size.height - 4) - 2
-                if i == 0 { line.move(to: CGPoint(x: x, y: y)) }
-                else { line.addLine(to: CGPoint(x: x, y: y)) }
+            line.move(to: pts[0])
+            for i in 1..<pts.count {
+                let p0 = pts[max(i - 2, 0)], p1 = pts[i - 1], p2 = pts[i]
+                let p3 = pts[min(i + 1, pts.count - 1)]
+                let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+                let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+                line.addCurve(to: p2, control1: c1, control2: c2)
             }
             var fill = line
             fill.addLine(to: CGPoint(x: size.width, y: size.height))
             fill.addLine(to: CGPoint(x: 0, y: size.height))
             fill.closeSubpath()
-            ctx.fill(fill, with: .color(color.opacity(0.15)))
-            ctx.stroke(line, with: .color(color), lineWidth: 1.5)
+            ctx.fill(fill, with: .linearGradient(
+                Gradient(colors: [color.opacity(0.32), color.opacity(0.02)]),
+                startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height)))
+            ctx.stroke(line, with: .color(color),
+                       style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            if let last = pts.last {
+                ctx.fill(Path(ellipseIn: CGRect(x: last.x - 5, y: last.y - 5, width: 10, height: 10)),
+                         with: .color(color.opacity(0.25)))
+                ctx.fill(Path(ellipseIn: CGRect(x: last.x - 2.5, y: last.y - 2.5, width: 5, height: 5)),
+                         with: .color(color))
+            }
         }
         .accessibilityHidden(true)
     }
@@ -52,34 +119,43 @@ struct Sparkline: View {
 struct Card<Content: View>: View {
     var title: String
     var icon: String
+    var accent: Color = .accentColor
     var health: Health = .normal
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                IconChip(icon: icon, color: accent)
                 Text(title).font(.subheadline.weight(.semibold))
                 Spacer()
-                Label(health.rawValue, systemImage: health.icon)
-                    .font(.caption).foregroundStyle(health.color)
-                    .labelStyle(.titleAndIcon)
+                HealthPill(health: health)
             }
             content
         }
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.quaternary))
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: MP.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: MP.corner, style: .continuous)
+            .strokeBorder(.primary.opacity(0.08)))
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
     }
 }
 
 struct BigValue: View {
     var value: String
     var caption: String
+    var tint: Color = .primary
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.system(size: 30, weight: .semibold, design: .rounded))
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(size: 32, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .lineLimit(1).minimumScaleFactor(0.7)
             Text(caption).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(2)
         }
     }
 }
@@ -90,7 +166,7 @@ struct BarRow: View {
     var detail: String
     var color: Color = .accentColor
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(label).font(.caption)
                 Spacer()
@@ -98,18 +174,36 @@ struct BarRow: View {
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(color)
-                        .frame(width: geo.size.width * CGFloat(min(max((percent ?? 0) / 100, 0), 1)))
+                    Capsule().fill(.primary.opacity(0.08))
+                    Capsule()
+                        .fill(LinearGradient(colors: [color.opacity(0.75), color],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(geo.size.width * CGFloat(min(max((percent ?? 0) / 100, 0), 1)),
+                                          (percent ?? 0) > 0 ? 6 : 0))
+                        .animation(.easeOut(duration: 0.45), value: percent)
                 }
-            }.frame(height: 6)
+            }.frame(height: 7)
         }
+    }
+}
+
+/// Label/value row with hairline separators handled by caller stacks.
+struct DetailRow: View {
+    var label: String
+    var value: String
+    var body: some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit().multilineTextAlignment(.trailing)
+        }.font(.callout)
     }
 }
 
 // MARK: - Overview
 
 struct OverviewView: View {
+    var embedded = false   // snapshot rendering (ImageRenderer can't do ScrollView)
     @EnvironmentObject var monitor: Monitor
     @AppStorage("showCPUCard") var showCPU = true
     @AppStorage("showMemoryCard") var showMemory = true
@@ -122,7 +216,14 @@ struct OverviewView: View {
     @AppStorage("useFahrenheit") var fahrenheit = false
 
     var body: some View {
-        ScrollView {
+        Group {
+            if embedded { content } else { ScrollView { content } }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("Overview")
+    }
+
+    private var content: some View {
             VStack(alignment: .leading, spacing: 14) {
                 header
                 if !monitor.alerts.isEmpty { alertsCard }
@@ -143,26 +244,63 @@ struct OverviewView: View {
                     }
                 }
             }
-            .padding(18)
-        }
-        .navigationTitle("Overview")
+            .padding(20)
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(monitor.alerts.isEmpty ? "Your Mac looks normal" : "Something needs attention")
-                    .font(.title2.weight(.semibold))
+        let ok = monitor.alerts.isEmpty
+        return HStack(alignment: .center, spacing: 16) {
+            ZStack {
+                Circle().fill((ok ? Color.green : Color.orange).opacity(0.16))
+                    .frame(width: 54, height: 54)
+                Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 26)).foregroundStyle(ok ? .green : .orange)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ok ? "Your Mac looks normal" : "Something needs attention")
+                    .font(.title2.weight(.bold))
                 Text("\(monitor.system.model) · \(monitor.system.osVersion) · up \(Format.duration(seconds: monitor.system.uptime))")
                     .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    chip("cpu", Format.percent(monitor.cpu.totalPercent), MP.cpu)
+                    if let t = monitor.thermal.cpuTemp {
+                        chip("thermometer", Format.temperature(celsius: t, fahrenheit: fahrenheit), MP.sensors)
+                    }
+                    if let rpm = monitor.thermal.fans.first?.rpm {
+                        chip("fan", "\(Int(rpm)) RPM", MP.fan)
+                    }
+                    if monitor.battery.present {
+                        chip(monitor.battery.isCharging ? "battery.100.bolt" : "battery.75",
+                             Format.percent(monitor.battery.percent), MP.battery)
+                    }
+                }
             }
             Spacer()
-            if let updated = monitor.lastUpdated {
-                Text(monitor.paused ? "Paused" : "Updated \(updated.formatted(date: .omitted, time: .standard))")
-                    .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: 6) {
+                if let updated = monitor.lastUpdated {
+                    Label(monitor.paused ? "Paused" : "Live · \(updated.formatted(date: .omitted, time: .standard))",
+                          systemImage: monitor.paused ? "pause.circle" : "dot.radiowaves.left.and.right")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button(monitor.paused ? "Resume" : "Pause") { monitor.setPaused(!monitor.paused) }
+                    .buttonStyle(.bordered)
             }
-            Button(monitor.paused ? "Resume" : "Pause") { monitor.setPaused(!monitor.paused) }
         }
+        .padding(18)
+        .background(LinearGradient(colors: [(ok ? Color.green : Color.orange).opacity(0.14),
+                                            Color.clear],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
+            .strokeBorder(.primary.opacity(0.07)))
+    }
+
+    private func chip(_ icon: String, _ text: String, _ color: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(color.opacity(0.12), in: Capsule())
     }
 
     private var alertsCard: some View {
@@ -180,11 +318,11 @@ struct OverviewView: View {
     }
 
     private var cpuCard: some View {
-        Card(title: "CPU", icon: "cpu",
+        Card(title: "CPU", icon: "cpu", accent: MP.cpu,
              health: AlertLogic.cpuHealth(percent: monitor.cpu.totalPercent)) {
             BigValue(value: Format.percent(monitor.cpu.totalPercent),
                      caption: "\(monitor.system.cores) cores · load \(monitor.cpu.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: " / "))")
-            Sparkline(values: monitor.cpuHistory.values, color: .blue, fixedMax: 100)
+            Sparkline(values: monitor.cpuHistory.values, color: MP.cpu, fixedMax: 100)
                 .frame(height: 44)
             if let top = monitor.topCPU.first {
                 Text("Top: \(top.name) \(Format.percent(top.cpuPercent))")
@@ -193,19 +331,19 @@ struct OverviewView: View {
         }
     }
     private var memoryCard: some View {
-        Card(title: "Memory", icon: "memorychip",
+        Card(title: "Memory", icon: "memorychip", accent: MP.memory,
              health: AlertLogic.memoryHealth(usedPercent: monitor.memory.usedPercent,
                                              pressureLevel: monitor.memory.pressureLevel)) {
             BigValue(value: Format.percent(monitor.memory.usedPercent),
                      caption: "\(Format.bytes(monitor.memory.used)) of \(Format.bytes(monitor.memory.total)) used")
-            Sparkline(values: monitor.memoryHistory.values, color: .purple, fixedMax: 100)
+            Sparkline(values: monitor.memoryHistory.values, color: MP.memory, fixedMax: 100)
                 .frame(height: 44)
             Text("Pressure: \(["", "Normal", "Warning", "", "Critical"][min(monitor.memory.pressureLevel, 4)]) · Swap \(Format.bytes(monitor.memory.swapUsed))")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
     private var batteryCard: some View {
-        Card(title: "Battery", icon: monitor.battery.isCharging ? "battery.100.bolt" : "battery.75",
+        Card(title: "Battery", icon: monitor.battery.isCharging ? "battery.100.bolt" : "battery.75", accent: MP.battery,
              health: monitor.battery.present
                 ? AlertLogic.batteryHealth(percent: monitor.battery.percent, isCharging: monitor.battery.isCharging)
                 : .unavailable) {
@@ -226,30 +364,40 @@ struct OverviewView: View {
         }
     }
     private var storageCard: some View {
-        Card(title: "Storage", icon: "internaldrive",
+        Card(title: "Storage", icon: "internaldrive", accent: MP.storage,
              health: AlertLogic.storageHealth(freePercent: monitor.volumes.first?.freePercent)) {
             if let vol = monitor.volumes.first {
                 BigValue(value: Format.bytes(vol.free), caption: "free on \(vol.name)")
                 BarRow(label: "Used", percent: vol.usedPercent,
-                       detail: "\(Format.bytes(vol.total.map { $0 - (vol.free ?? 0) })) / \(Format.bytes(vol.total))")
+                       detail: "\(Format.bytes(vol.total.map { $0 - (vol.free ?? 0) })) / \(Format.bytes(vol.total))",
+                       color: MP.storage)
             } else {
                 Text("No volumes reported.").foregroundStyle(.secondary)
             }
         }
     }
     private var networkCard: some View {
-        Card(title: "Network", icon: "network") {
+        Card(title: "Network", icon: "network", accent: MP.network) {
             HStack(spacing: 18) {
                 BigValue(value: Format.bytesPerSecond(monitor.network.downBytesPerSec), caption: "Download")
                 BigValue(value: Format.bytesPerSecond(monitor.network.upBytesPerSec), caption: "Upload")
             }
-            Sparkline(values: monitor.downHistory.values, color: .teal).frame(height: 36)
-            Text(monitor.network.interfaces.map { "\($0.name)\($0.ip.map { " · \($0)" } ?? "")" }.joined(separator: "   "))
-                .font(.caption).foregroundStyle(.secondary)
+            Sparkline(values: monitor.downHistory.values, color: MP.network).frame(height: 36)
+            let addressed = monitor.network.interfaces.filter { $0.ip != nil }
+            if addressed.isEmpty {
+                Text("No addressed interfaces").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(addressed.prefix(3), id: \.name) { iface in
+                HStack {
+                    Text(iface.name).font(.caption.weight(.semibold).monospaced())
+                    Spacer()
+                    Text(iface.ip ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+            }
         }
     }
     private var sensorsCard: some View {
-        Card(title: "Sensors & Fans", icon: "thermometer",
+        Card(title: "Sensors & Fans", icon: "thermometer", accent: MP.sensors,
              health: !monitor.thermal.smcAvailable ? .unavailable
                 : (monitor.thermal.hottest?.celsius ?? 0) >= monitor.alertConfig.temperatureCelsius
                     ? .high : .normal) {
@@ -257,7 +405,7 @@ struct OverviewView: View {
                 BigValue(value: Format.temperature(celsius: monitor.thermal.cpuTemp,
                                                    fahrenheit: fahrenheit),
                          caption: "CPU temperature")
-                Sparkline(values: monitor.tempHistory.values, color: .red).frame(height: 36)
+                Sparkline(values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100).frame(height: 36)
                 ForEach(monitor.thermal.fans) { fan in
                     Text("Fan \(fan.index + 1): \(fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable") · \(fan.mode == 0 ? "Automatic" : fan.mode == 1 ? "Manual" : "Mode unknown")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -272,7 +420,7 @@ struct OverviewView: View {
         }
     }
     private var gpuCard: some View {
-        Card(title: "GPU", icon: "gpu",
+        Card(title: "GPU", icon: "display", accent: MP.gpu,
              health: monitor.gpus.compactMap(\.utilizationPercent).isEmpty ? .unavailable : .normal) {
             if monitor.gpus.isEmpty {
                 Text("No GPU statistics reported.").foregroundStyle(.secondary)
@@ -292,15 +440,19 @@ struct OverviewView: View {
         }
     }
     private var topProcessesCard: some View {
-        Card(title: "Top processes", icon: "list.bullet.rectangle") {
-            ForEach(monitor.topCPU.prefix(4)) { p in
-                HStack {
+        Card(title: "Top processes", icon: "list.bullet.rectangle", accent: MP.processes) {
+            ForEach(Array(monitor.topCPU.prefix(4).enumerated()), id: \.element.id) { i, p in
+                HStack(spacing: 8) {
+                    Text("\(i + 1)").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
+                        .frame(width: 14)
                     Text(p.name).lineLimit(1)
                     Spacer()
-                    Text(Format.percent(p.cpuPercent)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(Format.percent(p.cpuPercent)).monospacedDigit()
+                        .foregroundStyle(MP.processes).fontWeight(.semibold)
                     Text(Format.bytes(p.memoryBytes)).monospacedDigit().foregroundStyle(.secondary)
                         .frame(width: 72, alignment: .trailing)
                 }.font(.callout)
+                if i < 3 { Divider().opacity(0.5) }
             }
         }
     }
@@ -309,33 +461,36 @@ struct OverviewView: View {
 // MARK: - Detail sections
 
 struct CPUView: View {
+    var embedded = false
     @EnvironmentObject var monitor: Monitor
     var body: some View {
-        ScrollView {
+        Group { if embedded { content } else { ScrollView { content } } }
+            .navigationTitle("CPU")
+    }
+    private var content: some View {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "CPU usage", icon: "cpu",
+                Card(title: "CPU usage", icon: "cpu", accent: MP.cpu,
                      health: AlertLogic.cpuHealth(percent: monitor.cpu.totalPercent)) {
                     BigValue(value: Format.percent1(monitor.cpu.totalPercent),
                              caption: monitor.system.cpuName)
-                    Sparkline(values: monitor.cpuHistory.values, color: .blue, fixedMax: 100)
+                    Sparkline(values: monitor.cpuHistory.values, color: MP.cpu, fixedMax: 100)
                         .frame(height: 80)
                 }
-                Card(title: "Per core", icon: "square.grid.4x3.fill") {
+                Card(title: "Per core", icon: "square.grid.4x3.fill", accent: MP.cpu) {
                     if monitor.cpu.perCorePercent.isEmpty {
                         Text("Collecting first sample…").foregroundStyle(.secondary)
                     }
                     ForEach(Array(monitor.cpu.perCorePercent.enumerated()), id: \.offset) { i, v in
-                        BarRow(label: "Core \(i + 1)", percent: v, detail: Format.percent(v), color: .blue)
+                        BarRow(label: "Core \(i + 1)", percent: v, detail: Format.percent(v), color: MP.cpu)
                     }
                 }
-                Card(title: "Top CPU processes", icon: "flame") {
+                Card(title: "Top CPU processes", icon: "flame", accent: MP.processes) {
                     ForEach(monitor.topCPU) { p in
                         HStack { Text(p.name); Spacer()
                             Text(Format.percent1(p.cpuPercent)).monospacedDigit() }
                     }
                 }
             }.padding(18)
-        }.navigationTitle("CPU")
     }
 }
 
@@ -345,11 +500,11 @@ struct MemoryView: View {
         let m = monitor.memory
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "Memory", icon: "memorychip",
+                Card(title: "Memory", icon: "memorychip", accent: MP.memory,
                      health: AlertLogic.memoryHealth(usedPercent: m.usedPercent, pressureLevel: m.pressureLevel)) {
                     BigValue(value: "\(Format.bytes(m.used)) used",
                              caption: "of \(Format.bytes(m.total)) · \(Format.percent(m.usedPercent))")
-                    Sparkline(values: monitor.memoryHistory.values, color: .purple, fixedMax: 100)
+                    Sparkline(values: monitor.memoryHistory.values, color: MP.memory, fixedMax: 100)
                         .frame(height: 80)
                     BarRow(label: "App memory", percent: pct(m.app, m.total), detail: Format.bytes(m.app), color: .purple)
                     BarRow(label: "Wired", percent: pct(m.wired, m.total), detail: Format.bytes(m.wired), color: .indigo)
@@ -360,7 +515,7 @@ struct MemoryView: View {
                     Text("Swap: \(Format.bytes(m.swapUsed)) used of \(Format.bytes(m.swapTotal)) · Pressure level \(m.pressureLevel) (1 normal, 2 warning, 4 critical)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Card(title: "Top memory processes", icon: "list.bullet") {
+                Card(title: "Top memory processes", icon: "list.bullet", accent: MP.memory) {
                     ForEach(monitor.topMemory) { p in
                         HStack { Text(p.name); Spacer()
                             Text(Format.bytes(p.memoryBytes)).monospacedDigit() }
@@ -389,7 +544,7 @@ struct StorageView: View {
                                detail: "\(Format.percent(vol.usedPercent)) of \(Format.bytes(vol.total))")
                     }
                 }
-                Card(title: "Drive activity", icon: "arrow.up.arrow.down") {
+                Card(title: "Drive activity", icon: "arrow.up.arrow.down", accent: MP.storage) {
                     HStack(spacing: 24) {
                         BigValue(value: Format.bytesPerSecond(monitor.diskReadBps), caption: "Read")
                         BigValue(value: Format.bytesPerSecond(monitor.diskWriteBps), caption: "Write")
@@ -403,7 +558,7 @@ struct StorageView: View {
     }
     private var smartCard: some View {
         let smart = monitor.smart
-        return Card(title: "SMART health", icon: "heart.text.square",
+        return Card(title: "SMART health", icon: "heart.text.square", accent: MP.battery,
                     health: smart.status == nil ? .unavailable
                         : smart.isWarning ? .high : .normal) {
             if let status = smart.status {
@@ -441,17 +596,17 @@ struct NetworkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "Throughput", icon: "network") {
+                Card(title: "Throughput", icon: "network", accent: MP.network) {
                     HStack(spacing: 24) {
                         BigValue(value: Format.bytesPerSecond(monitor.network.downBytesPerSec), caption: "Download")
                         BigValue(value: Format.bytesPerSecond(monitor.network.upBytesPerSec), caption: "Upload")
                     }
                     Text("Download history").font(.caption).foregroundStyle(.secondary)
-                    Sparkline(values: monitor.downHistory.values, color: .teal).frame(height: 70)
+                    Sparkline(values: monitor.downHistory.values, color: MP.network).frame(height: 70)
                     Text("Upload history").font(.caption).foregroundStyle(.secondary)
                     Sparkline(values: monitor.upHistory.values, color: .orange).frame(height: 70)
                 }
-                Card(title: "Interfaces", icon: "cable.connector") {
+                Card(title: "Interfaces", icon: "cable.connector", accent: MP.network) {
                     if monitor.network.interfaces.isEmpty {
                         Text("No active interfaces reported.").foregroundStyle(.secondary)
                     }
@@ -473,7 +628,7 @@ struct BatteryView: View {
         let b = monitor.battery
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "Battery", icon: "battery.75",
+                Card(title: "Battery", icon: "battery.75", accent: MP.battery,
                      health: b.present ? AlertLogic.batteryHealth(percent: b.percent, isCharging: b.isCharging) : .unavailable) {
                     if b.present {
                         BigValue(value: Format.percent(b.percent),
@@ -560,7 +715,7 @@ struct SystemView: View {
         let s = monitor.system
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "This Mac", icon: "desktopcomputer") {
+                Card(title: "This Mac", icon: "desktopcomputer", accent: MP.cpu) {
                     row("Model", s.model)
                     row("Processor", s.cpuName)
                     row("Cores", String(s.cores))
@@ -574,7 +729,7 @@ struct SystemView: View {
                         NSPasteboard.general.setString(text, forType: .string)
                     }
                 }
-                Card(title: "Hardware access notes", icon: "info.circle") {
+                Card(title: "Hardware access notes", icon: "info.circle", accent: .gray) {
                     Text("Temperatures/fans: SMC (undocumented). GPU: IOAccelerator statistics (undocumented). SMART: diskutil. Manual fan control is disabled until a privileged helper is installed and verified — see Sensors & Fans.")
                 }.font(.callout)
             }.padding(18)
@@ -590,59 +745,81 @@ struct SystemView: View {
 struct MenuPopoverView: View {
     @EnvironmentObject var monitor: Monitor
     @Environment(\.openWindow) private var openWindow
+    @AppStorage("useFahrenheit") private var fahrenheit = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("MacPulse").font(.headline)
-                Spacer()
-                Text(monitor.alerts.isEmpty ? "Normal" : "\(monitor.alerts.count) alert(s)")
-                    .font(.caption)
-                    .foregroundStyle(monitor.alerts.isEmpty ? Color.green : Color.orange)
-            }
-            popRow("cpu", "CPU", Format.percent(monitor.cpu.totalPercent))
-            Sparkline(values: monitor.cpuHistory.values, color: .blue, fixedMax: 100).frame(height: 30)
-            popRow("memorychip", "Memory", Format.percent(monitor.memory.usedPercent))
-            Sparkline(values: monitor.memoryHistory.values, color: .purple, fixedMax: 100).frame(height: 30)
-            if let t = monitor.thermal.cpuTemp {
-                popRow("thermometer", "CPU temp",
-                       Format.temperature(celsius: t, fahrenheit: false))
-            }
-            ForEach(monitor.thermal.fans) { fan in
-                popRow("fan", "Fan \(fan.index + 1)",
-                       fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable")
-            }
-            if let util = monitor.gpus.compactMap(\.utilizationPercent).max() {
-                popRow("gpu", "GPU", Format.percent(util))
-            }
-            popRow("network", "Network",
-                   "↓ \(Format.bytesPerSecond(monitor.network.downBytesPerSec))  ↑ \(Format.bytesPerSecond(monitor.network.upBytesPerSec))")
-            if monitor.battery.present {
-                popRow(monitor.battery.isCharging ? "battery.100.bolt" : "battery.75",
-                       "Battery", Format.percent(monitor.battery.percent))
-            }
-            if let vol = monitor.volumes.first {
-                popRow("internaldrive", "Storage free", Format.bytes(vol.free))
-            }
-            Divider()
-            HStack {
-                Button("Open Dashboard") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                IconChip(icon: "waveform.path.ecg", color: MP.cpu, size: 28)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MacPulse").font(.headline)
+                    Text(monitor.system.model).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
+                HealthPill(health: monitor.alerts.isEmpty ? .normal : .elevated)
+            }
+            metric("cpu", "CPU", Format.percent(monitor.cpu.totalPercent), MP.cpu,
+                   monitor.cpuHistory.values, 100)
+            metric("memorychip", "Memory", Format.percent(monitor.memory.usedPercent), MP.memory,
+                   monitor.memoryHistory.values, 100)
+            VStack(spacing: 7) {
+                if let t = monitor.thermal.cpuTemp {
+                    popRow("thermometer", "CPU temp",
+                           Format.temperature(celsius: t, fahrenheit: fahrenheit), MP.sensors)
+                }
+                ForEach(monitor.thermal.fans) { fan in
+                    popRow("fan", "Fan \(fan.index + 1)",
+                           fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable", MP.fan)
+                }
+                if let util = monitor.gpus.compactMap(\.utilizationPercent).max() {
+                    popRow("display", "GPU", Format.percent(util), MP.gpu)
+                }
+                popRow("network", "Network",
+                       "↓ \(Format.bytesPerSecond(monitor.network.downBytesPerSec))  ↑ \(Format.bytesPerSecond(monitor.network.upBytesPerSec))",
+                       MP.network)
+                if monitor.battery.present {
+                    popRow(monitor.battery.isCharging ? "battery.100.bolt" : "battery.75",
+                           "Battery", Format.percent(monitor.battery.percent), MP.battery)
+                }
+                if let vol = monitor.volumes.first {
+                    popRow("internaldrive", "Storage free", Format.bytes(vol.free), MP.storage)
+                }
+            }
+            .padding(10)
+            .background(.primary.opacity(0.04),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            HStack(spacing: 8) {
+                Button {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: { Label("Dashboard", systemImage: "gauge.with.dots.needle.50percent") }
+                .buttonStyle(.borderedProminent)
                 Button(monitor.paused ? "Resume" : "Pause") { monitor.setPaused(!monitor.paused) }
+                Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
             }
         }
-        .padding(14)
-        .frame(width: 300)
+        .padding(16)
+        .frame(width: 320)
     }
-    private func popRow(_ icon: String, _ label: String, _ value: String) -> some View {
+    private func metric(_ icon: String, _ label: String, _ value: String,
+                        _ color: Color, _ history: [Double], _ maxV: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 7) {
+                Image(systemName: icon).foregroundStyle(color).frame(width: 18)
+                Text(label).font(.callout.weight(.medium))
+                Spacer()
+                Text(value).font(.callout.weight(.bold).monospacedDigit())
+                    .foregroundStyle(color)
+            }
+            Sparkline(values: history, color: color, fixedMax: maxV).frame(height: 34)
+        }
+    }
+    private func popRow(_ icon: String, _ label: String, _ value: String, _ color: Color) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
+            Image(systemName: icon).frame(width: 18).foregroundStyle(color)
             Text(label)
             Spacer()
-            Text(value).monospacedDigit().foregroundStyle(.secondary)
+            Text(value).monospacedDigit().fontWeight(.medium)
         }.font(.callout)
     }
 }

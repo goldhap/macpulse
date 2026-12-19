@@ -31,6 +31,16 @@ macOS 26), deployment target macOS 14+, universal Intel + Apple Silicon.
 Design budget: idle CPU < 1%, RAM < 100 MB (2 s sampling, slower data sampled
 less often, history capped at 120 points/metric).
 
+## UI & icon (v0.4.0)
+
+Premium native design system: per-metric accent colours, icon chips, health
+pills, smooth gradient charts, grouped sidebar with live values, hero status
+header, redesigned menu-bar popover. App icon: pulse waveform in a monitor
+on a blue→teal squircle (`Resources/AppIcon.iconset`, regenerate with
+`python3 scripts/make-icon.py`; build.sh runs `iconutil` to make the .icns).
+Menu bar shows a template pulse icon. `--snapshot <dir>` renders key screens
+to PNG via ImageRenderer (visual verification over SSH).
+
 ## Build & run (on the Mac)
 
 Requirements: Xcode 15+ (developed against Xcode 26.5 / Swift 6.3).

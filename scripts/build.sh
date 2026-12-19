@@ -23,6 +23,33 @@ cp Resources/com.prem.macpulse.fanhelper.plist \
    "$APP/Contents/Library/LaunchDaemons/com.prem.macpulse.fanhelper.plist"
 cp Resources/install-fan-helper.sh Resources/uninstall-fan-helper.sh \
    "$APP/Contents/Resources/"
+echo "==> Building app icon (asset catalog + .icns)..."
+# actool-compiled catalog is what modern macOS (Tahoe) uses for the Dock
+# icon without the legacy grey plate; .icns remains as fallback.
+CATALOG="$(mktemp -d)/Assets.xcassets"
+mkdir -p "$CATALOG/AppIcon.appiconset"
+cp Resources/AppIcon.iconset/*.png "$CATALOG/AppIcon.appiconset/"
+cat > "$CATALOG/AppIcon.appiconset/Contents.json" <<'JSON'
+{"images":[
+{"idiom":"mac","scale":"1x","size":"16x16","filename":"icon_16x16.png"},
+{"idiom":"mac","scale":"2x","size":"16x16","filename":"icon_16x16@2x.png"},
+{"idiom":"mac","scale":"1x","size":"32x32","filename":"icon_32x32.png"},
+{"idiom":"mac","scale":"2x","size":"32x32","filename":"icon_32x32@2x.png"},
+{"idiom":"mac","scale":"1x","size":"128x128","filename":"icon_128x128.png"},
+{"idiom":"mac","scale":"2x","size":"128x128","filename":"icon_128x128@2x.png"},
+{"idiom":"mac","scale":"1x","size":"256x256","filename":"icon_256x256.png"},
+{"idiom":"mac","scale":"2x","size":"256x256","filename":"icon_256x256@2x.png"},
+{"idiom":"mac","scale":"1x","size":"512x512","filename":"icon_512x512.png"},
+{"idiom":"mac","scale":"2x","size":"512x512","filename":"icon_512x512@2x.png"}],
+"info":{"author":"xcode","version":1}}
+JSON
+if ! xcrun actool "$CATALOG" --compile "$APP/Contents/Resources" \
+      --platform macosx --minimum-deployment-target 14.0 \
+      --app-icon AppIcon --output-partial-info-plist "$(mktemp)" >/dev/null 2>&1; then
+  echo "    actool unavailable, falling back to iconutil"
+  iconutil -c icns Resources/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+fi
+cp Resources/MenuBarIcon.png "$APP/Contents/Resources/"
 chmod +x "$APP/Contents/Resources/install-fan-helper.sh" \
          "$APP/Contents/Resources/uninstall-fan-helper.sh"
 

@@ -7,13 +7,28 @@ enum AppSection: String, CaseIterable, Identifiable {
     case gpu = "GPU", storage = "Storage", network = "Network", battery = "Battery"
     case processes = "Processes", alerts = "Alerts & History", system = "System"
     var id: String { rawValue }
+    var color: Color {
+        switch self {
+        case .overview: return MP.cpu
+        case .cpu: return MP.cpu
+        case .memory: return MP.memory
+        case .sensors: return MP.sensors
+        case .gpu: return MP.gpu
+        case .alerts: return MP.processes
+        case .storage: return MP.storage
+        case .network: return MP.network
+        case .battery: return MP.battery
+        case .processes: return MP.processes
+        case .system: return .gray
+        }
+    }
     var icon: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.50percent"
         case .cpu: return "cpu"
         case .memory: return "memorychip"
         case .sensors: return "thermometer"
-        case .gpu: return "gpu"
+        case .gpu: return "display"
         case .alerts: return "bell"
         case .storage: return "internaldrive"
         case .network: return "network"
@@ -28,6 +43,10 @@ enum AppSection: String, CaseIterable, Identifiable {
 struct MacPulseApp: App {
     init() {
         if CommandLine.arguments.contains("--dump-metrics") { dumpMetricsAndExit() }
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot"),
+           i + 1 < CommandLine.arguments.count {
+            MainActor.assumeIsolated { snapshotAndExit(to: CommandLine.arguments[i + 1]) }
+        }
         handleFanCLIAndExitIfNeeded()
     }
     @StateObject private var monitor = Monitor()
@@ -66,7 +85,14 @@ struct MacPulseApp: App {
             MenuPopoverView().environmentObject(monitor)
                 .onAppear { monitor.start() }
         } label: {
-            Text(menuLabel)
+            HStack(spacing: 4) {
+                if let icon = Self.menuBarIcon {
+                    Image(nsImage: icon)
+                } else {
+                    Image(systemName: "waveform.path.ecg")
+                }
+                if !menuLabel.isEmpty { Text(menuLabel) }
+            }
         }
         .menuBarExtraStyle(.window)
 
@@ -74,6 +100,15 @@ struct MacPulseApp: App {
             SettingsView(monitor: monitor)
         }
     }
+
+    /// Template pulse icon from the bundle (tints with the menu bar).
+    static let menuBarIcon: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        image.size = NSSize(width: 20, height: 20)
+        image.isTemplate = true
+        return image
+    }()
 
     private var menuLabel: String {
         let known = ["cpu", "memory", "temp", "fan", "gpu", "network", "battery"]
@@ -103,7 +138,7 @@ struct MacPulseApp: App {
             default: break
             }
         }
-        return parts.isEmpty ? "◉" : parts.joined(separator: "  ")
+        return parts.joined(separator: "  ")
     }
 }
 
@@ -114,18 +149,36 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(AppSection.allCases, selection: $section) { s in
-                Label(s.rawValue, systemImage: s.icon).tag(s)
-            }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(monitor.system.model).font(.caption.weight(.medium))
-                    Text(monitor.paused ? "Monitoring paused" : "Monitoring live")
-                        .font(.caption2).foregroundStyle(.secondary)
+            List(selection: $section) {
+                Section {
+                    row(.overview)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Section("Performance") {
+                    row(.cpu); row(.memory); row(.gpu); row(.processes)
+                }
+                Section("Hardware") {
+                    row(.sensors); row(.battery); row(.storage); row(.network)
+                }
+                Section {
+                    row(.alerts); row(.system)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 8) {
+                    Circle().fill(monitor.paused ? Color.orange : Color.green)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(monitor.system.model).font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Text(monitor.paused ? "Monitoring paused" : "Monitoring live")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
                 .padding(10)
+                .background(.regularMaterial)
             }
         } detail: {
             switch section ?? .overview {
@@ -148,15 +201,46 @@ struct ContentView: View {
             OnboardingView { hasOnboarded = true }
         }
     }
+
+    @ViewBuilder
+    private func row(_ s: AppSection) -> some View {
+        HStack(spacing: 9) {
+            IconChip(icon: s.icon, color: s.color, size: 24)
+            Text(s.rawValue)
+            Spacer()
+            if let v = liveValue(s) {
+                Text(v).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .tag(s)
+        .padding(.vertical, 1)
+    }
+
+    private func liveValue(_ s: AppSection) -> String? {
+        switch s {
+        case .cpu: return Format.percent(monitor.cpu.totalPercent)
+        case .memory: return Format.percent(monitor.memory.usedPercent)
+        case .sensors: return monitor.thermal.cpuTemp.map {
+            Format.temperature(celsius: $0, fahrenheit: false) }
+        case .gpu: return monitor.gpus.compactMap(\.utilizationPercent).max()
+            .map { Format.percent($0) }
+        case .battery: return monitor.battery.present
+            ? Format.percent(monitor.battery.percent) : nil
+        case .storage: return monitor.volumes.first.map { Format.bytes($0.free) }
+        case .network: return "↓\(Format.bytesPerSecond(monitor.network.downBytesPerSec))"
+        case .alerts: return monitor.alerts.isEmpty ? nil : "\(monitor.alerts.count)"
+        default: return nil
+        }
+    }
 }
+
 
 struct OnboardingView: View {
     var done: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 40)).foregroundStyle(.tint)
-            Text("Welcome to MacPulse").font(.title.weight(.semibold))
+            IconChip(icon: "waveform.path.ecg", color: MP.cpu, size: 56)
+            Text("Welcome to MacPulse").font(.title.weight(.bold))
             Text("Live CPU, memory, battery, storage, network and processes — plus a menu bar readout so you can keep an eye on your Mac without opening the window.")
             Label("Local-first: no accounts, no analytics, nothing leaves your Mac.", systemImage: "lock.shield")
             Label("Honest data: unavailable metrics say so instead of guessing.", systemImage: "checkmark.seal")
@@ -165,6 +249,7 @@ struct OnboardingView: View {
                 Spacer()
                 Button("Skip") { done() }
                 Button("Get Started") { done() }.keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
             }
         }
         .padding(24)

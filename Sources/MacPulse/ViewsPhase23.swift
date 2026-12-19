@@ -5,6 +5,7 @@ import MacPulseCore
 // MARK: - Sensors & Fans
 
 struct SensorsView: View {
+    var embedded = false
     @EnvironmentObject var monitor: Monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var confirmInstall = false
@@ -13,10 +14,13 @@ struct SensorsView: View {
     @State private var targetRPM: [Int: Double] = [:]
 
     var body: some View {
-        ScrollView {
+        Group { if embedded { content } else { ScrollView { content } } }
+            .navigationTitle("Sensors & Fans")
+    }
+    private var content: some View {
             VStack(alignment: .leading, spacing: 14) {
                 if !monitor.thermal.smcAvailable {
-                    Card(title: "Sensors unavailable", icon: "thermometer",
+                    Card(title: "Sensors unavailable", icon: "thermometer", accent: MP.sensors,
                          health: .unavailable) {
                         Text("The SMC (system management controller) could not be opened on this Mac, so temperature and fan readings are unavailable. MacPulse will not guess these values.")
                             .foregroundStyle(.secondary)
@@ -29,11 +33,10 @@ struct SensorsView: View {
                 Text("Temperatures and fan speeds come from the SMC via an undocumented interface (no public API exists). Labels follow conventional SMC key naming; readings that are absent or implausible on this Mac are hidden, never invented.")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(18)
-        }.navigationTitle("Sensors & Fans")
     }
 
     private var fansCard: some View {
-        Card(title: "Fans", icon: "fan",
+        Card(title: "Fans", icon: "fan", accent: MP.fan,
              health: monitor.thermal.fans.isEmpty ? .unavailable : .normal) {
             if monitor.thermal.fans.isEmpty {
                 Text("No fans reported — this may be a fanless Mac, or fan data is unavailable.")
@@ -49,26 +52,26 @@ struct SensorsView: View {
                     }
                     if let rpm = fan.rpm, let mn = fan.minRPM, let mx = fan.maxRPM, mx > mn {
                         BarRow(label: "Speed", percent: (rpm - mn) / (mx - mn) * 100,
-                               detail: "min \(Int(mn)) · max \(Int(mx)) RPM", color: .cyan)
+                               detail: "min \(Int(mn)) · max \(Int(mx)) RPM", color: MP.fan)
                     }
                     Text("Mode: \(fan.mode == 0 ? "Automatic (macOS)" : fan.mode == 1 ? "Manual" : "Unknown")\(fan.targetRPM.map { " · target \(Int($0)) RPM" } ?? "")")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Sparkline(values: monitor.fanHistory.values, color: .cyan).frame(height: 40)
+            Sparkline(values: monitor.fanHistory.values, color: MP.fan, fixedMax: 6000).frame(height: 40)
             Text("Fan 1 speed history").font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var sensorsCard: some View {
-        Card(title: "Temperatures", icon: "thermometer",
+        Card(title: "Temperatures", icon: "thermometer", accent: MP.sensors,
              health: (monitor.thermal.hottest?.celsius ?? 0) >= monitor.alertConfig.temperatureCelsius
                 ? .high : .normal) {
             if let hottest = monitor.thermal.hottest {
                 BigValue(value: Format.temperature(celsius: hottest.celsius, fahrenheit: fahrenheit),
                          caption: "Hottest: \(hottest.label)")
             }
-            Sparkline(values: monitor.tempHistory.values, color: .red).frame(height: 44)
+            Sparkline(values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100).frame(height: 44)
             Text("CPU temperature history").font(.caption).foregroundStyle(.secondary)
             ForEach(monitor.thermal.sensors) { sensor in
                 HStack {
@@ -76,9 +79,13 @@ struct SensorsView: View {
                     Text(sensor.key).font(.caption.monospaced()).foregroundStyle(.tertiary)
                     Spacer()
                     Text(Format.temperature(celsius: sensor.celsius, fahrenheit: fahrenheit))
-                        .monospacedDigit()
+                        .font(.callout.weight(.semibold).monospacedDigit())
                         .foregroundStyle(sensor.celsius >= 90 ? .red
                                          : sensor.celsius >= 75 ? .orange : .primary)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background((sensor.celsius >= 90 ? Color.red
+                                     : sensor.celsius >= 75 ? Color.orange : Color.primary)
+                                    .opacity(0.08), in: Capsule())
                 }.font(.callout)
             }
             if let at = monitor.thermal.sampledAt {
@@ -90,7 +97,7 @@ struct SensorsView: View {
 
     private var fanControlCard: some View {
         let client = monitor.fanClient
-        return Card(title: "Manual fan control", icon: "fan.badge.minus",
+        return Card(title: "Manual fan control", icon: "fan.badge.minus", accent: MP.fan,
                     health: client.manualActive ? .elevated
                         : client.isInstalled ? .normal : .unavailable) {
             switch client.state {
@@ -184,18 +191,18 @@ struct GPUView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if monitor.gpus.isEmpty {
-                    Card(title: "GPU unavailable", icon: "gpu", health: .unavailable) {
+                    Card(title: "GPU unavailable", icon: "display", accent: MP.gpu, health: .unavailable) {
                         Text("No GPU accelerator reported statistics on this Mac.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 ForEach(monitor.gpus) { gpu in
-                    Card(title: gpu.name, icon: "gpu",
+                    Card(title: gpu.name, icon: "display", accent: MP.gpu,
                          health: gpu.utilizationPercent == nil ? .unavailable : .normal) {
                         if let util = gpu.utilizationPercent {
                             BigValue(value: Format.percent(util), caption: "Utilization")
                             BarRow(label: "Utilization", percent: util,
-                                   detail: Format.percent1(util), color: .pink)
+                                   detail: Format.percent1(util), color: MP.gpu)
                         } else {
                             Text("Utilization: Unavailable — this GPU driver does not report a utilization percentage. MacPulse shows memory figures instead of guessing.")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -209,8 +216,8 @@ struct GPUView: View {
                         }
                     }
                 }
-                Card(title: "GPU history", icon: "chart.line.uptrend.xyaxis") {
-                    Sparkline(values: monitor.gpuHistory.values, color: .pink, fixedMax: 100)
+                Card(title: "GPU history", icon: "chart.line.uptrend.xyaxis", accent: MP.gpu) {
+                    Sparkline(values: monitor.gpuHistory.values, color: MP.gpu, fixedMax: 100)
                         .frame(height: 60)
                     Text("Highest reported GPU utilization. Gaps mean no GPU reported utilization — they are not zeros.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -236,7 +243,7 @@ struct AlertsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Card(title: "Alert history", icon: "bell",
+                Card(title: "Alert history", icon: "bell", accent: MP.processes,
                      health: monitor.alertHistory.isEmpty ? .normal : .elevated) {
                     if monitor.alertHistory.isEmpty {
                         Text("No alerts have fired. Thresholds are in Settings → Alerts; notifications are only requested when the first alert fires.")
@@ -282,7 +289,7 @@ struct AlertsView: View {
     }
 
     private var historyCard: some View {
-        Card(title: "History", icon: "clock.arrow.circlepath") {
+        Card(title: "History", icon: "clock.arrow.circlepath", accent: MP.cpu) {
             HStack {
                 Picker("Range", selection: $rangeHours) {
                     Text("15 min").tag(0.25)
@@ -295,10 +302,10 @@ struct AlertsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text("CPU %").font(.caption).foregroundStyle(.secondary)
-            Sparkline(values: ranged.compactMap(\.cpuPercent), color: .blue, fixedMax: 100)
+            Sparkline(values: ranged.compactMap(\.cpuPercent), color: MP.cpu, fixedMax: 100)
                 .frame(height: 60)
             Text("CPU temperature °C").font(.caption).foregroundStyle(.secondary)
-            Sparkline(values: ranged.compactMap(\.cpuTempCelsius), color: .red)
+            Sparkline(values: ranged.compactMap(\.cpuTempCelsius), color: MP.sensors)
                 .frame(height: 60)
             Text("Missing samples are gaps (app closed/paused or sensor unavailable) — never interpolated or shown as zero.")
                 .font(.caption).foregroundStyle(.secondary)
