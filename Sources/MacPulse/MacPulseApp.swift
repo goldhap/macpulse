@@ -3,7 +3,7 @@ import ServiceManagement
 import MacPulseCore
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case overview = "Overview", cpu = "CPU", memory = "Memory", sensors = "Sensors & Fans"
+    case overview = "Overview", cpu = "CPU", memory = "Memory", sensors = "Sensors", fans = "Fans"
     case gpu = "GPU", storage = "Storage", network = "Network", battery = "Battery"
     case processes = "Processes", alerts = "Alerts & History", system = "System"
     var id: String { rawValue }
@@ -13,6 +13,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .cpu: return MP.cpu
         case .memory: return MP.memory
         case .sensors: return MP.sensors
+        case .fans: return MP.fan
         case .gpu: return MP.gpu
         case .alerts: return MP.processes
         case .storage: return MP.storage
@@ -28,6 +29,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .cpu: return "cpu"
         case .memory: return "memorychip"
         case .sensors: return "thermometer"
+        case .fans: return "fan.fill"
         case .gpu: return "display"
         case .alerts: return "bell"
         case .storage: return "internaldrive"
@@ -157,7 +159,7 @@ struct ContentView: View {
                     row(.cpu); row(.memory); row(.gpu); row(.processes)
                 }
                 Section("Hardware") {
-                    row(.sensors); row(.battery); row(.storage); row(.network)
+                    row(.sensors); row(.fans); row(.battery); row(.storage); row(.network)
                 }
                 Section {
                     row(.alerts); row(.system)
@@ -186,6 +188,7 @@ struct ContentView: View {
             case .cpu: CPUView()
             case .memory: MemoryView()
             case .sensors: SensorsView()
+            case .fans: FansView()
             case .gpu: GPUView()
             case .alerts: AlertsView()
             case .storage: StorageView()
@@ -228,6 +231,7 @@ struct ContentView: View {
         case .memory: return Format.percent(monitor.memory.usedPercent)
         case .sensors: return monitor.thermal.cpuTemp.map {
             Format.temperature(celsius: $0, fahrenheit: false) }
+        case .fans: return monitor.thermal.fans.first?.rpm.map { "\(Int($0)) RPM" }
         case .gpu: return monitor.gpus.compactMap(\.utilizationPercent).max()
             .map { Format.percent($0) }
         case .battery: return monitor.battery.present
@@ -277,13 +281,14 @@ struct SettingsView: View {
     @AppStorage("menuShowFan") private var menuShowFan = false
     @AppStorage("menuShowGPU") private var menuShowGPU = false
     @AppStorage("menuOrder") private var menuOrder = "cpu,memory,temp,fan,gpu,network,battery"
-    @AppStorage("cardOrder") private var cardOrder = "cpu,memory,sensors,battery,storage,network,gpu,processes"
+    @AppStorage("cardOrder") private var cardOrder = "cpu,memory,sensors,fans,battery,storage,network,gpu,processes"
     @AppStorage("showCPUCard") private var showCPUCard = true
     @AppStorage("showMemoryCard") private var showMemoryCard = true
     @AppStorage("showBatteryCard") private var showBatteryCard = true
     @AppStorage("showStorageCard") private var showStorageCard = true
     @AppStorage("showNetworkCard") private var showNetworkCard = true
     @AppStorage("showSensorsCard") private var showSensorsCard = true
+    @AppStorage("showFansCard") private var showFansCard = true
     @AppStorage("showGPUCard") private var showGPUCard = true
     @AppStorage("historyRetentionHours") private var retentionHours = 24.0
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -533,7 +538,9 @@ struct SettingsView: View {
                 Divider().opacity(0.45)
                 toggleRow("Memory", "memorychip", MP.memory, $showMemoryCard)
                 Divider().opacity(0.45)
-                toggleRow("Sensors & Fans", "thermometer", MP.sensors, $showSensorsCard)
+                toggleRow("Sensors", "thermometer", MP.sensors, $showSensorsCard)
+                Divider().opacity(0.45)
+                toggleRow("Fans", "fan.fill", MP.fan, $showFansCard)
                 Divider().opacity(0.45)
                 toggleRow("Battery", "battery.75", MP.battery, $showBatteryCard)
                 Divider().opacity(0.45)
@@ -545,10 +552,10 @@ struct SettingsView: View {
             }
             section("Card order", "list.number", .indigo) {
                 orderRows(order: $cardOrder,
-                          known: ["cpu", "memory", "sensors", "battery", "storage",
+                          known: ["cpu", "memory", "sensors", "fans", "battery", "storage",
                                   "network", "gpu", "processes"],
                           labels: ["cpu": "CPU", "memory": "Memory",
-                                   "sensors": "Sensors & Fans", "battery": "Battery",
+                                   "sensors": "Sensors", "fans": "Fans", "battery": "Battery",
                                    "storage": "Storage", "network": "Network",
                                    "gpu": "GPU", "processes": "Top processes"])
             }

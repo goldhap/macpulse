@@ -40,7 +40,8 @@ func snapshotAndExit(to dir: String) -> Never {
         ("cpu", AnyView(CPUView(embedded: true)), CGSize(width: 980, height: 1160)),
         ("memory", AnyView(MemoryView(embedded: true)), CGSize(width: 980, height: 1160)),
         ("gpu", AnyView(GPUView(embedded: true)), CGSize(width: 980, height: 960)),
-        ("sensors", AnyView(SensorsView(embedded: true)), CGSize(width: 980, height: 2050)),
+        ("sensors", AnyView(SensorsView(embedded: true)), CGSize(width: 980, height: 1450)),
+        ("fans", AnyView(FansView(embedded: true)), CGSize(width: 980, height: 1500)),
         ("storage", AnyView(StorageView(embedded: true)), CGSize(width: 980, height: 960)),
         ("network", AnyView(NetworkView(embedded: true)), CGSize(width: 980, height: 1160)),
         ("battery", AnyView(BatteryView(embedded: true)), CGSize(width: 980, height: 780)),
@@ -48,7 +49,7 @@ func snapshotAndExit(to dir: String) -> Never {
         ("alerts", AnyView(AlertsView(embedded: true)), CGSize(width: 980, height: 1520)),
         ("system", AnyView(SystemView(embedded: true)), CGSize(width: 980, height: 1020)),
         ("settings", AnyView(SettingsView(embedded: true, monitor: monitor)), CGSize(width: 560, height: 860)),
-        ("fancontrol", AnyView(SensorsView(embedded: true, initialManual: true)), CGSize(width: 980, height: 2600)),
+        ("fancontrol", AnyView(FansView(embedded: true, initialManual: true)), CGSize(width: 980, height: 2050)),
         ("popover", AnyView(MenuPopoverView()), CGSize(width: 320, height: 560)),
     ]
     for (name, view, size) in tabs {

@@ -2,7 +2,7 @@
 
 **Status (2026-12-19): helper built and bundled; not yet installed.**
 MacPulse v0.3.0 ships `MacPulseFanHelper`, a privileged launchd daemon.
-It is installed only when the user clicks **Sensors & Fans → Install Fan
+It is installed only when the user clicks **Fans → Install Fan
 Helper… → Install Helper** and enters their admin password in macOS's own
 dialog. Until then fans stay automatic and the UI says the helper is not
 installed. No simulated control, ever.
@@ -66,7 +66,7 @@ installed. No simulated control, ever.
 
 ## The one step Prem must do
 
-In MacPulse: **Sensors & Fans → Install Fan Helper… → Install Helper**,
+In MacPulse: **Fans → Install Fan Helper… → Install Helper**,
 then type the Mac admin password in the macOS dialog and click **OK**.
 (Equivalent CLI: `dist/MacPulse.app/Contents/MacOS/MacPulse --install-fan-helper`.)
 

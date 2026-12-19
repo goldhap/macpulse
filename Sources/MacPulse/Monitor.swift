@@ -411,7 +411,7 @@ final class Monitor: ObservableObject {
         }
         if let hottest = thermal.hottest, hottest.celsius >= alertConfig.temperatureCelsius {
             out.append(("Temperature high",
-                        "\(hottest.label) at \(Format.temperature(celsius: hottest.celsius, fahrenheit: false)). See Sensors & Fans for fan speeds.", .high))
+                        "\(hottest.label) at \(Format.temperature(celsius: hottest.celsius, fahrenheit: false)). See the Fans tab for fan speeds.", .high))
         }
         if smart.isWarning {
             out.append(("Drive health warning",

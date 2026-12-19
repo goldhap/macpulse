@@ -885,9 +885,108 @@ struct BatteryView: View {
     }
 }
 
-// MARK: - Sensors & Fans
+// MARK: - Sensors
 
 struct SensorsView: View {
+    var embedded = false
+    @EnvironmentObject var monitor: Monitor
+    @AppStorage("useFahrenheit") private var fahrenheit = false
+
+    var body: some View {
+        DetailPage(embedded: embedded, title: "Sensors") {
+            HeroHeader(icon: "thermometer", title: "Sensors",
+                       subtitle: monitor.thermal.hottest.map { "Hottest: \($0.label)" }
+                           ?? "SMC temperature readings",
+                       value: Format.temperature(celsius: monitor.thermal.cpuTemp,
+                                                 fahrenheit: fahrenheit),
+                       valueCaption: "CPU temperature", accent: MP.sensors,
+                       health: !monitor.thermal.smcAvailable ? .unavailable
+                           : (monitor.thermal.hottest?.celsius ?? 0)
+                               >= monitor.alertConfig.temperatureCelsius ? .high : .normal,
+                       chips: chips)
+            if !monitor.thermal.smcAvailable {
+                Card(title: "Sensors unavailable", icon: "thermometer", accent: MP.sensors,
+                     health: .unavailable) {
+                    EmptyNote(icon: "questionmark.circle",
+                              text: "The SMC (system management controller) could not be opened on this Mac, so temperature readings are unavailable. MacPulse will not guess these values. Fan speeds and control are in the Fans tab.")
+                }
+            } else {
+                ChartCard(title: "CPU temperature history", icon: "thermometer",
+                          values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100,
+                          format: { Format.temperature(celsius: $0, fahrenheit: fahrenheit) },
+                          footnote: "Warning threshold \(Format.temperature(celsius: monitor.alertConfig.temperatureCelsius, fahrenheit: fahrenheit)) (Settings → Alerts).")
+                sensorsSection
+            }
+            Text("Temperatures come from the SMC via an undocumented interface (no public API exists). Labels follow conventional SMC key naming; readings that are absent or implausible on this Mac are hidden, never invented. Fan speeds and fan control are in the Fans tab.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var chips: [HeroChip] {
+        var out: [HeroChip] = []
+        if let h = monitor.thermal.hottest {
+            out.append(HeroChip(icon: "flame.fill",
+                                text: "Hottest \(Format.temperature(celsius: h.celsius, fahrenheit: fahrenheit))",
+                                color: MP.sensors))
+        }
+        out.append(HeroChip(icon: "thermometer.medium",
+                            text: "\(monitor.thermal.sensors.count) sensors", color: .orange))
+        return out
+    }
+
+    private var sensorsSection: some View {
+        Card(title: "Temperatures", icon: "thermometer", accent: MP.sensors,
+             health: (monitor.thermal.hottest?.celsius ?? 0)
+                 >= monitor.alertConfig.temperatureCelsius ? .high : .normal) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 12)], spacing: 12) {
+                ForEach(monitor.thermal.sensors) { sensor in
+                    let color: Color = sensor.celsius >= 90 ? .red
+                        : sensor.celsius >= 78 ? .orange
+                        : sensor.celsius >= 62 ? Color(red: 0.85, green: 0.55, blue: 0.05)
+                        : sensor.celsius >= 45 ? .teal : .green
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Image(systemName: "thermometer")
+                                .font(.caption.weight(.semibold)).foregroundStyle(color)
+                            Text(sensor.label).font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            Text(sensor.key).font(.caption2.monospaced())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(Format.temperature(celsius: sensor.celsius, fahrenheit: fahrenheit))
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit().foregroundStyle(color)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.primary.opacity(0.07))
+                                Capsule().fill(LinearGradient(
+                                    colors: [color.opacity(0.65), color],
+                                    startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(geo.size.width
+                                        * CGFloat(min(max(sensor.celsius / 110, 0), 1)), 4))
+                            }
+                        }.frame(height: 5)
+                    }
+                    .padding(12)
+                    .background(color.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(color.opacity(0.14)))
+                }
+            }
+            if let at = monitor.thermal.sampledAt {
+                Text("Sampled \(at.formatted(date: .omitted, time: .standard)) · green cool · amber warm · orange ≥78° · red ≥90°")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+}
+
+// MARK: - Fans
+
+struct FansView: View {
     var embedded = false
     init(embedded: Bool = false, initialManual: Bool = false) {
         self.embedded = embedded
@@ -904,52 +1003,49 @@ struct SensorsView: View {
     @State private var confirmApply = false
 
     var body: some View {
-        DetailPage(embedded: embedded, title: "Sensors & Fans") {
-            HeroHeader(icon: "thermometer", title: "Sensors & Fans",
-                       subtitle: monitor.thermal.hottest.map { "Hottest: \($0.label)" }
-                           ?? "SMC temperature and fan readings",
-                       value: Format.temperature(celsius: monitor.thermal.cpuTemp,
-                                                 fahrenheit: fahrenheit),
-                       valueCaption: "CPU temperature", accent: MP.sensors,
+        DetailPage(embedded: embedded, title: "Fans") {
+            HeroHeader(icon: "fan.fill", title: "Fans",
+                       subtitle: monitor.fanClient.manualActive
+                           ? "Manual override active — macOS is not adjusting speeds"
+                           : "Automatic — macOS controls the fans",
+                       value: monitor.thermal.fans.first?.rpm.map { "\(Int($0))" } ?? "—",
+                       valueCaption: monitor.thermal.fans.count > 1
+                           ? "Fan 1 RPM now" : "RPM now", accent: MP.fan,
                        health: !monitor.thermal.smcAvailable ? .unavailable
-                           : (monitor.thermal.hottest?.celsius ?? 0)
-                               >= monitor.alertConfig.temperatureCelsius ? .high : .normal,
+                           : monitor.fanClient.manualActive ? .elevated : .normal,
                        chips: chips)
             if !monitor.thermal.smcAvailable {
-                Card(title: "Sensors unavailable", icon: "thermometer", accent: MP.sensors,
+                Card(title: "Fans unavailable", icon: "fan", accent: MP.fan,
                      health: .unavailable) {
                     EmptyNote(icon: "questionmark.circle",
-                              text: "The SMC (system management controller) could not be opened on this Mac, so temperature and fan readings are unavailable. MacPulse will not guess these values.")
+                              text: "The SMC (system management controller) could not be opened on this Mac, so fan readings are unavailable. MacPulse will not guess these values.")
                 }
             } else {
                 fansSection
-                ChartCard(title: "CPU temperature history", icon: "thermometer",
-                          values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100,
-                          format: { Format.temperature(celsius: $0, fahrenheit: fahrenheit) },
-                          footnote: "Warning threshold \(Format.temperature(celsius: monitor.alertConfig.temperatureCelsius, fahrenheit: fahrenheit)) (Settings → Alerts).")
-                sensorsSection
             }
             fanControlCard
-            Text("Temperatures and fan speeds come from the SMC via an undocumented interface (no public API exists). Labels follow conventional SMC key naming; readings that are absent or implausible on this Mac are hidden, never invented.")
+            Text("Fan speeds come from the SMC via an undocumented interface (no public API exists). Temperature sensors are in the Sensors tab.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var chips: [HeroChip] {
-        var out: [HeroChip] = []
-        if let h = monitor.thermal.hottest {
-            out.append(HeroChip(icon: "flame.fill",
-                                text: "Hottest \(Format.temperature(celsius: h.celsius, fahrenheit: fahrenheit))",
-                                color: MP.sensors))
-        }
+        var out: [HeroChip] = [
+            HeroChip(icon: monitor.fanClient.manualActive ? "hand.raised.fill" : "checkmark.shield.fill",
+                     text: monitor.fanClient.manualActive ? "Manual" : "Automatic",
+                     color: monitor.fanClient.manualActive ? .orange : .green),
+        ]
         for fan in monitor.thermal.fans {
             out.append(HeroChip(icon: "fan.fill",
                                 text: fan.rpm.map { "Fan \(fan.index + 1) \(Int($0)) RPM" }
                                     ?? "Fan \(fan.index + 1) —",
                                 color: MP.fan))
         }
-        out.append(HeroChip(icon: "thermometer.medium",
-                            text: "\(monitor.thermal.sensors.count) sensors", color: .orange))
+        if let t = monitor.thermal.cpuTemp {
+            out.append(HeroChip(icon: "thermometer",
+                                text: "CPU \(Format.temperature(celsius: t, fahrenheit: fahrenheit))",
+                                color: MP.sensors))
+        }
         return out
     }
 
@@ -999,54 +1095,6 @@ struct SensorsView: View {
                     }
                 }
                 Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private var sensorsSection: some View {
-        Card(title: "Temperatures", icon: "thermometer", accent: MP.sensors,
-             health: (monitor.thermal.hottest?.celsius ?? 0)
-                 >= monitor.alertConfig.temperatureCelsius ? .high : .normal) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 12)], spacing: 12) {
-                ForEach(monitor.thermal.sensors) { sensor in
-                    let color: Color = sensor.celsius >= 90 ? .red
-                        : sensor.celsius >= 78 ? .orange
-                        : sensor.celsius >= 62 ? Color(red: 0.85, green: 0.55, blue: 0.05)
-                        : sensor.celsius >= 45 ? .teal : .green
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Image(systemName: "thermometer")
-                                .font(.caption.weight(.semibold)).foregroundStyle(color)
-                            Text(sensor.label).font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary).lineLimit(1)
-                            Spacer()
-                            Text(sensor.key).font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
-                        }
-                        Text(Format.temperature(celsius: sensor.celsius, fahrenheit: fahrenheit))
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .monospacedDigit().foregroundStyle(color)
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(.primary.opacity(0.07))
-                                Capsule().fill(LinearGradient(
-                                    colors: [color.opacity(0.65), color],
-                                    startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: max(geo.size.width
-                                        * CGFloat(min(max(sensor.celsius / 110, 0), 1)), 4))
-                            }
-                        }.frame(height: 5)
-                    }
-                    .padding(12)
-                    .background(color.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(color.opacity(0.14)))
-                }
-            }
-            if let at = monitor.thermal.sampledAt {
-                Text("Sampled \(at.formatted(date: .omitted, time: .standard)) · green cool · amber warm · orange ≥78° · red ≥90°")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -1395,6 +1443,7 @@ struct SensorsView: View {
         }
     }
 }
+
 
 // MARK: - Processes
 
@@ -1817,8 +1866,8 @@ struct SystemView: View {
             Card(title: "How MacPulse reads hardware", icon: "lock.shield.fill", accent: .green) {
                 note("cpu", MP.cpu, "CPU / memory / processes",
                      "Mach host statistics and libproc — the same sources Activity Monitor uses.")
-                note("thermometer", MP.sensors, "Temperatures & fans",
-                     "SMC via an undocumented interface (no public API exists). Absent or implausible readings are hidden, never invented.")
+                note("thermometer", MP.sensors, "Temperatures",
+                     "SMC via an undocumented interface (no public API exists). Absent or implausible readings are hidden, never invented. See the Sensors tab.")
                 note("display", MP.gpu, "GPU",
                      "IOAccelerator statistics. If a driver reports no utilization, the UI says unavailable instead of guessing.")
                 note("heart.text.square.fill", .green, "Drive health",

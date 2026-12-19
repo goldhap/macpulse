@@ -32,18 +32,18 @@ final class FanControlClient: ObservableObject {
         if case .installed = state { return true }
         return false
     }
-    /// One truthful status line used by every screen (Sensors & Fans,
+    /// One truthful status line used by every screen (Fans,
     /// System, Settings) so they can never disagree.
     var statusSummary: String {
         switch state {
         case .unknown:
             return "Fan helper: checking…"
         case .notInstalled:
-            return "Fan helper: not installed — fans are automatic (macOS). Manual control is disabled until the helper is installed from Sensors & Fans."
+            return "Fan helper: not installed — fans are automatic (macOS). Manual control is disabled until the helper is installed from the Fans tab."
         case .installed(let manual, _):
             return manual
-                ? "Fan helper: installed and verified — MANUAL fan control is active. Return to Automatic in Sensors & Fans."
-                : "Fan helper: installed and verified — fans are automatic (macOS). Manual control is available in Sensors & Fans after confirmation."
+                ? "Fan helper: installed and verified — MANUAL fan control is active. Return to Automatic in the Fans tab."
+                : "Fan helper: installed and verified — fans are automatic (macOS). Manual control is available in the Fans tab after confirmation."
         case .error(let message):
             return "Fan helper: installed but not responding (\(message)) — manual control is disabled; fans stay automatic (macOS)."
         }

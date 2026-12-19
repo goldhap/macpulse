@@ -2,7 +2,7 @@
 # Build MacPulse.app (universal Intel + Apple Silicon, ad-hoc signed, personal use).
 # Embeds the fan helper daemon + launchd plist + install/uninstall scripts;
 # the helper is only installed to /Library after the user's admin approval
-# in the system dialog (Sensors & Fans -> Install Fan Helper).
+# in the system dialog (Fans -> Install Fan Helper).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

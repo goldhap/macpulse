@@ -101,10 +101,12 @@ never as zero or a guess. History gaps are not interpolated.
 
 ## Phase 2 (sensors, fans, GPU, SMART)
 
-- **Sensors & Fans** — SMC temperatures (CPU proximity/PECI/diode, per-core,
-  GPU, battery, memory, Wi-Fi, PCH, heatpipe, palm rest, airflow) and fan
-  RPM/min/max/target/mode, with history. °C/°F setting. Implausible or absent
-  readings are hidden, never invented; unknown keys are not labelled.
+- **Sensors** — SMC temperatures (CPU proximity/PECI/diode, per-core,
+  GPU, battery, memory, Wi-Fi, PCH, heatpipe, palm rest, airflow) with
+  history. °C/°F setting. Implausible or absent readings are hidden, never
+  invented; unknown keys are not labelled.
+- **Fans** — fan RPM/min/max/target/mode gauges, fan history, and the
+  fan-control card (Automatic/Manual, presets, per-fan sliders).
 - **GPU** — per-accelerator utilization where the driver reports it (Intel
   integrated + Apple Silicon do; the AMD Navi14 driver on MacBookPro16,1 does
   not, and the UI says "unavailable" instead of guessing), video/system
@@ -140,7 +142,7 @@ at runtime.
 - **Manual fan control: helper built (v0.3.0), install pending admin
   approval.** Unprivileged SMC writes are rejected on this Mac (verified
   2026-12-19), so `MacPulseFanHelper` runs as a launchd root daemon over
-  XPC, installed only via Sensors & Fans → Install Fan Helper + the macOS
+  XPC, installed only via Fans → Install Fan Helper + the macOS
   admin dialog. Helper enforces clamp to fan min/max, refusal at
   unknown/≥100 °C, verified writes, and automatic restore on
   quit/crash/sleep/heartbeat loss. SMJobBless/SMAppService need team
@@ -227,7 +229,7 @@ untested; dark mode uses only semantic system colors by construction.
   guard), `kill()` result and errno checked, failures shown in an alert.
 - **UI**: wider sidebar (labels no longer truncate) with tooltips and
   accessibility labels; compact Processes header so the table gets the
-  space; one shared fan-helper status line in Sensors & Fans, System
+  space; one shared fan-helper status line in Fans, System
   and Settings.
 - **Concurrency**: strict-concurrency build is warning-free (SMART and
   notification flows restructured, `Sendable` conformances added, fan
@@ -235,7 +237,7 @@ untested; dark mode uses only semantic system colors by construction.
 
 ## v0.6.0 fan control UX (2026-12-19)
 
-Sensors & Fans fan control redesigned: clear Automatic/Manual mode
+Fans-tab fan control redesigned: clear Automatic/Manual mode
 selector (choosing Manual only reveals controls — nothing changes until
 Apply + confirmation), Quiet/Balanced/Performance/Max presets (fractions
 of each fan's own reported range), temperature-aware suggestion with
@@ -245,3 +247,13 @@ target, and a prominent Return to Automatic whenever manual mode is
 active. Helper status banner shows the real mode at a glance. Safety
 unchanged: helper clamps to min/max, refuses manual at unknown/≥100 °C,
 watchdog restores automatic on quit/crash/sleep.
+
+## v0.6.1 separate Sensors / Fans tabs (2026-12-19)
+
+Sensors and Fans are now separate sidebar tabs (previously one combined
+page with fan control at the bottom): Sensors = temperature hero, CPU
+temperature history and the sensor tile grid; Fans = fan gauges, fan
+history and the full fan-control card. Dashboard gained separate
+Sensors/Fans cards (each show/hide + reorder in Settings; existing card
+order is preserved, Fans is appended for upgraders). Sidebar shows live
+CPU temperature on Sensors and live Fan 1 RPM on Fans.

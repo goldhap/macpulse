@@ -211,8 +211,9 @@ struct OverviewView: View {
     @AppStorage("showStorageCard") var showStorage = true
     @AppStorage("showNetworkCard") var showNetwork = true
     @AppStorage("showSensorsCard") var showSensors = true
+    @AppStorage("showFansCard") var showFans = true
     @AppStorage("showGPUCard") var showGPU = true
-    @AppStorage("cardOrder") var cardOrder = "cpu,memory,sensors,battery,storage,network,gpu,processes"
+    @AppStorage("cardOrder") var cardOrder = "cpu,memory,sensors,fans,battery,storage,network,gpu,processes"
     @AppStorage("useFahrenheit") var fahrenheit = false
 
     var body: some View {
@@ -229,12 +230,13 @@ struct OverviewView: View {
                 if !monitor.alerts.isEmpty { alertsCard }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                     ForEach(OrderLogic.resolve(stored: cardOrder,
-                        known: ["cpu", "memory", "sensors", "battery", "storage",
+                        known: ["cpu", "memory", "sensors", "fans", "battery", "storage",
                                 "network", "gpu", "processes"]), id: \.self) { card in
                         switch card {
                         case "cpu": if showCPU { cpuCard }
                         case "memory": if showMemory { memoryCard }
                         case "sensors": if showSensors { sensorsCard }
+                        case "fans": if showFans { fansCard }
                         case "battery": if showBattery { batteryCard }
                         case "storage": if showStorage { storageCard }
                         case "network": if showNetwork { networkCard }
@@ -417,7 +419,7 @@ struct OverviewView: View {
         }
     }
     private var sensorsCard: some View {
-        Card(title: "Sensors & Fans", icon: "thermometer", accent: MP.sensors,
+        Card(title: "Sensors", icon: "thermometer", accent: MP.sensors,
              health: !monitor.thermal.smcAvailable ? .unavailable
                 : (monitor.thermal.hottest?.celsius ?? 0) >= monitor.alertConfig.temperatureCelsius
                     ? .high : .normal) {
@@ -426,6 +428,24 @@ struct OverviewView: View {
                                                    fahrenheit: fahrenheit),
                          caption: "CPU temperature")
                 Sparkline(values: monitor.tempHistory.values, color: MP.sensors, fixedMax: 100).frame(height: 36)
+                Text(monitor.thermal.hottest.map { "Hottest: \($0.label) \(Format.temperature(celsius: $0.celsius, fahrenheit: fahrenheit))" }
+                     ?? "\(monitor.thermal.sensors.count) temperature sensors")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("SMC unavailable on this Mac — temperatures cannot be read.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var fansCard: some View {
+        Card(title: "Fans", icon: "fan.fill", accent: MP.fan,
+             health: !monitor.thermal.smcAvailable ? .unavailable
+                : monitor.fanClient.manualActive ? .elevated : .normal) {
+            if monitor.thermal.smcAvailable {
+                BigValue(value: monitor.thermal.fans.first?.rpm.map { "\(Int($0)) RPM" } ?? "—",
+                         caption: monitor.fanClient.manualActive
+                            ? "Fan 1 · Manual override" : "Fan 1 · Automatic (macOS)")
+                Sparkline(values: monitor.fanHistory.values, color: MP.fan, fixedMax: 6000).frame(height: 36)
                 ForEach(monitor.thermal.fans) { fan in
                     Text("Fan \(fan.index + 1): \(fan.rpm.map { "\(Int($0)) RPM" } ?? "Unavailable") · \(fan.mode == 0 ? "Automatic" : fan.mode == 1 ? "Manual" : "Mode unknown")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -434,7 +454,7 @@ struct OverviewView: View {
                     Text("No fans reported.").font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                Text("SMC unavailable on this Mac — temperatures and fans cannot be read.")
+                Text("SMC unavailable on this Mac — fan speeds cannot be read.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
