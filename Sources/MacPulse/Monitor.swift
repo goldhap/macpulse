@@ -1,7 +1,61 @@
 import Foundation
 import SwiftUI
 import UserNotifications
+import Combine
 import MacPulseCore
+
+/// One tick of collected data, produced off the main actor.
+struct SampleBundle: Sendable {
+    var cpu: CPUSnapshot
+    var memory: MemorySnapshot
+    var network: NetworkSnapshot
+    var thermal: ThermalSnapshot?
+    var diskReadBps: Double?
+    var diskWriteBps: Double?
+    // Slow-changing data, present only on slow ticks.
+    var battery: BatterySnapshot?
+    var volumes: [VolumeInfo]?
+    var gpus: [GPUReading]?
+    var processes: [ProcessInfoRow]?
+}
+
+/// Owns every collector and does all sampling off the main actor.
+///
+/// Profiling on Prem's Mac (2026-12-19, v0.5.0): with the window closed
+/// (menu bar only) MacPulse still averaged 3.83% CPU over 30 s, and
+/// `sample` showed Monitor.sample() — mostly SMC reads — plus SwiftUI
+/// flush on the main thread. Collectors now run here; the main actor
+/// only applies finished snapshots to @Published state.
+actor SamplingEngine {
+    private let cpuCollector = CPUCollector()
+    private let networkCollector = NetworkCollector()
+    private let processCollector = ProcessCollector()
+    private let thermalCollector = ThermalCollector()
+    private let diskCollector = DiskActivityCollector()
+
+    func sample(includeSlow: Bool, includeVolumes: Bool,
+                includeThermal: Bool) -> SampleBundle {
+        let disk = diskCollector.sample()
+        var bundle = SampleBundle(
+            cpu: cpuCollector.sample(),
+            memory: sampleMemory(),
+            network: networkCollector.sample(),
+            // SMC reads are the priciest collector (profiled 2026-12-19);
+            // temperatures/fans change slowly, so they sample at half
+            // the refresh rate.
+            thermal: includeThermal ? thermalCollector.sample() : nil,
+            diskReadBps: disk.readBps, diskWriteBps: disk.writeBps)
+        if includeSlow {
+            bundle.battery = sampleBattery()
+            bundle.gpus = sampleGPUs()
+            bundle.processes = processCollector.sample()
+        }
+        if includeVolumes {
+            bundle.volumes = sampleVolumes()
+        }
+        return bundle
+    }
+}
 
 @MainActor
 final class Monitor: ObservableObject {
@@ -12,6 +66,12 @@ final class Monitor: ObservableObject {
     @Published var volumes: [VolumeInfo] = []
     @Published var network = NetworkSnapshot()
     @Published var processes: [ProcessInfoRow] = []
+    /// Bumps on each process sample so views can cache sorted rows.
+    @Published private(set) var processSampleID = 0
+    /// Cached at process-sample time so views never re-sort ~700 rows
+    /// on every render (that was part of the Processes-page CPU cost).
+    @Published private(set) var topCPU: [ProcessInfoRow] = []
+    @Published private(set) var topMemory: [ProcessInfoRow] = []
     @Published var system = SystemSnapshot()
     @Published var thermal = ThermalSnapshot()
     @Published var gpus: [GPUReading] = []
@@ -31,14 +91,20 @@ final class Monitor: ObservableObject {
     @Published var fanHistory = HistoryBuffer()
     @Published var gpuHistory = HistoryBuffer()
 
-    private let cpuCollector = CPUCollector()
-    private let networkCollector = NetworkCollector()
-    private let processCollector = ProcessCollector()
-    private let thermalCollector = ThermalCollector()
-    private let diskCollector = DiskActivityCollector()
+    private let engine = SamplingEngine()
+    private var fanClientCancellable: AnyCancellable?
+
+    init() {
+        // Fan helper state lives in a nested ObservableObject; forward
+        // its changes so every screen showing helper status re-renders
+        // with the same truth.
+        fanClientCancellable = fanClient.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+    }
     private var alertEngine = AlertEngine()
     private var timer: Timer?
     private var tick = 0
+    private var samplingInFlight = false
     private var lastHistorySave = Date.distantPast
     private var lastSMARTSample = Date.distantPast
 
@@ -46,14 +112,22 @@ final class Monitor: ObservableObject {
         let v = UserDefaults.standard.double(forKey: "refreshInterval")
         return v >= 0.5 ? v : 2.0
     }
+    /// Cached: this was JSON-decoded from UserDefaults on every tick
+    /// (evaluateAlerts + alerts + overallStatus all read it).
+    private var cachedAlertConfig: AlertConfig?
     var alertConfig: AlertConfig {
         get {
-            guard let data = UserDefaults.standard.data(forKey: "alertConfig"),
-                  let cfg = try? JSONDecoder().decode(AlertConfig.self, from: data)
-            else { return AlertConfig() }
+            if let cachedAlertConfig { return cachedAlertConfig }
+            let cfg: AlertConfig
+            if let data = UserDefaults.standard.data(forKey: "alertConfig"),
+               let decoded = try? JSONDecoder().decode(AlertConfig.self, from: data) {
+                cfg = decoded
+            } else { cfg = AlertConfig() }
+            cachedAlertConfig = cfg
             return cfg
         }
         set {
+            cachedAlertConfig = newValue
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: "alertConfig")
             }
@@ -65,10 +139,25 @@ final class Monitor: ObservableObject {
         return v > 0 ? v : 24
     }
 
+    /// Honest overall status: paused / stale / not-enough-data are
+    /// distinct from normal (see StatusLogic).
+    var overallStatus: OverallStatus {
+        StatusLogic.overall(
+            paused: paused,
+            hasAttentionItems: !alerts.isEmpty,
+            essentialDataAvailable: cpu.totalPercent != nil
+                && memory.usedPercent != nil && memory.pressureLevel != nil,
+            lastUpdated: lastUpdated, now: Date(),
+            staleAfter: max(refreshInterval * 4, 10))
+    }
+
     func start() {
-        guard timer == nil else { return }
-        system = sampleSystem()
-        loadPersisted()
+        guard timer == nil, !paused else { return }
+        if system.cores == 0 {
+            system = sampleSystem()
+            loadPersisted()
+            fanClient.refreshStatus()
+        }
         sample()
         schedule()
     }
@@ -91,36 +180,70 @@ final class Monitor: ObservableObject {
     }
 
     private func sample() {
+        // Never let ticks overlap: if a sample is still running when the
+        // timer fires, skip this tick instead of queueing work.
+        guard !samplingInFlight else { return }
+        samplingInFlight = true
         tick += 1
-        cpu = cpuCollector.sample()
-        memory = sampleMemory()
-        network = networkCollector.sample()
-        thermal = thermalCollector.sample()
-        let disk = diskCollector.sample()
-        diskReadBps = disk.readBps; diskWriteBps = disk.writeBps
+        let includeSlow = tick % 5 == 1
+        let includeVolumes = tick % 15 == 1
+        let includeThermal = tick % 2 == 1
+        let engine = self.engine
+        Task { [weak self] in
+            let bundle = await engine.sample(includeSlow: includeSlow,
+                                             includeVolumes: includeVolumes,
+                                             includeThermal: includeThermal)
+            guard let self else { return }
+            self.samplingInFlight = false
+            // A pause during sampling wins: don't publish stale-as-live.
+            guard !self.paused else { return }
+            self.apply(bundle)
+        }
+        if Date().timeIntervalSince(lastSMARTSample) > 300 {
+            lastSMARTSample = Date()
+            Task { [weak self] in
+                let result = await Task.detached(priority: .utility) {
+                    sampleSMART()
+                }.value
+                self?.smart = result
+            }
+        }
+    }
+
+    private func apply(_ bundle: SampleBundle) {
+        cpu = bundle.cpu
+        memory = bundle.memory
+        network = bundle.network
+        if let thermal = bundle.thermal { self.thermal = thermal }
+        diskReadBps = bundle.diskReadBps
+        diskWriteBps = bundle.diskWriteBps
         if let v = cpu.totalPercent { cpuHistory.append(v) }
         if let v = memory.usedPercent { memoryHistory.append(v) }
         if let v = network.downBytesPerSec { downHistory.append(v) }
         if let v = network.upBytesPerSec { upHistory.append(v) }
-        if let v = thermal.cpuTemp { tempHistory.append(v) }
-        if let v = thermal.fans.first?.rpm { fanHistory.append(v) }
-        // Slower-changing data less often to keep idle cost tiny.
-        if tick % 5 == 1 {
-            battery = sampleBattery()
-            volumes = sampleVolumes()
-            gpus = sampleGPUs()
+        if bundle.thermal != nil {
+            if let v = thermal.cpuTemp { tempHistory.append(v) }
+            if let v = thermal.fans.first?.rpm { fanHistory.append(v) }
+        }
+        if let battery = bundle.battery { self.battery = battery }
+        if let volumes = bundle.volumes { self.volumes = volumes }
+        if let gpus = bundle.gpus {
+            self.gpus = gpus
             if let v = gpus.compactMap(\.utilizationPercent).max() { gpuHistory.append(v) }
-            processes = processCollector.sample()
+        }
+        if let processes = bundle.processes {
+            self.processes = processes
+            processSampleID += 1
+            topCPU = processes.sorted { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }
+                .prefix(5).map { $0 }
+            topMemory = processes.sorted { $0.memoryBytes > $1.memoryBytes }
+                .prefix(5).map { $0 }
             system.uptime = ProcessInfo.processInfo.systemUptime
         }
-        if Date().timeIntervalSince(lastSMARTSample) > 300 {
-            lastSMARTSample = Date()
-            Task.detached(priority: .utility) { [weak self] in
-                let result = sampleSMART()
-                await MainActor.run { self?.smart = result }
-            }
-        }
-        recordHistory()
+        // Record one stored sample per slow tick (~10 s at the default
+        // refresh): plenty for history/export, and it keeps the
+        // @Published history array from invalidating views every 2 s.
+        if bundle.processes != nil { recordHistory() }
         evaluateAlerts()
         lastUpdated = Date()
     }
@@ -136,15 +259,22 @@ final class Monitor: ObservableObject {
         return dir
     }
     private func recordHistory() {
-        // One stored sample per tick is plenty; retention prunes the rest.
         historySamples.append(MetricSample(
             date: Date(), cpuPercent: cpu.totalPercent, memoryPercent: memory.usedPercent,
             cpuTempCelsius: thermal.cpuTemp, fanRPM: thermal.fans.first?.rpm,
             gpuPercent: gpus.compactMap(\.utilizationPercent).max(),
             netDownBps: network.downBytesPerSec, netUpBps: network.upBytesPerSec,
             batteryPercent: battery.percent))
-        historySamples = HistoryLogic.prune(historySamples, now: Date(),
-                                            retentionHours: retentionHours)
+        // Amortized prune: samples are chronological, so drop from the
+        // front only while the oldest is expired (no full-array filter
+        // copy on every tick).
+        let cutoff = Date().addingTimeInterval(-max(0, retentionHours) * 3600)
+        var drop = 0
+        while drop < historySamples.count, historySamples[drop].date < cutoff { drop += 1 }
+        if historySamples.count - drop > 50_000 {
+            drop = historySamples.count - 50_000
+        }
+        if drop > 0 { historySamples.removeFirst(drop) }
         if Date().timeIntervalSince(lastHistorySave) > 30 { savePersisted() }
     }
     func clearHistory() {
@@ -160,14 +290,22 @@ final class Monitor: ObservableObject {
     }
     func savePersisted() {
         lastHistorySave = Date()
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        if let data = try? enc.encode(historySamples) {
-            try? data.write(to: supportDir.appendingPathComponent("history.json"),
-                            options: .atomic)
-        }
-        if let data = try? enc.encode(alertHistory) {
-            try? data.write(to: supportDir.appendingPathComponent("alerts.json"),
-                            options: .atomic)
+        // Encode + write off the main actor: history can reach tens of
+        // thousands of samples, and encoding that on the main thread
+        // every 30 s was a visible CPU spike.
+        let samples = historySamples
+        let alerts = alertHistory
+        let dir = supportDir
+        Task.detached(priority: .utility) {
+            let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+            if let data = try? enc.encode(samples) {
+                try? data.write(to: dir.appendingPathComponent("history.json"),
+                                options: .atomic)
+            }
+            if let data = try? enc.encode(alerts) {
+                try? data.write(to: dir.appendingPathComponent("alerts.json"),
+                                options: .atomic)
+            }
         }
     }
     private func loadPersisted() {
@@ -194,7 +332,7 @@ final class Monitor: ObservableObject {
             "Temperature high",
             "\(hottest?.label ?? "Sensor") is at \(Format.temperature(celsius: hottest?.celsius, fahrenheit: false)) (threshold \(Int(cfg.temperatureCelsius))°C). Fans should ramp up; check for blocked vents or heavy load.")
         conditions[.memoryPressure] = (
-            cfg.memoryPressureCritical && memory.pressureLevel >= 4,
+            cfg.memoryPressureCritical && (memory.pressureLevel ?? 0) >= 4,
             "Memory pressure critical",
             "macOS is under critical memory pressure. Closing heavy apps helps; cached files are not a problem.")
         let freePct = volumes.first?.freePercent
@@ -222,21 +360,25 @@ final class Monitor: ObservableObject {
     /// Notification permission is requested only when the first alert fires
     /// (or from Settings), never at launch.
     func requestNotificationPermission() {
-        UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        Task {
+            _ = try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound])
+        }
     }
     private func postNotifications(_ alerts: [FiredAlert]) {
-        let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
-            if settings.authorizationStatus == .notDetermined {
-                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                    if granted { Self.deliver(alerts) }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                if (try? await center.requestAuthorization(options: [.alert, .sound])) == true {
+                    Self.deliver(alerts)
                 }
-            } else if settings.authorizationStatus == .authorized
-                        || settings.authorizationStatus == .provisional {
+            case .authorized, .provisional:
                 Self.deliver(alerts)
+            default:
+                break // Denied: alert stays in in-app history only. No nagging.
             }
-            // Denied: alert stays in in-app history only. No nagging.
         }
     }
     private nonisolated static func deliver(_ alerts: [FiredAlert]) {
@@ -253,12 +395,6 @@ final class Monitor: ObservableObject {
 
     // MARK: Derived
 
-    var topCPU: [ProcessInfoRow] {
-        processes.sorted { ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1) }.prefix(5).map { $0 }
-    }
-    var topMemory: [ProcessInfoRow] {
-        processes.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(5).map { $0 }
-    }
     /// Live "needs attention" list for the dashboard (separate from fired-alert history).
     var alerts: [(title: String, detail: String, health: Health)] {
         var out: [(String, String, Health)] = []

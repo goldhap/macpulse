@@ -147,7 +147,10 @@ final class SMC {
 
 // MARK: - Fan controller (all safety enforcement lives here)
 
-final class FanController {
+/// All mutable state is guarded by `lock`; SMC calls happen under it
+/// (except read-only status helpers). Safe to share across the XPC,
+/// watchdog, power-notification and signal contexts.
+final class FanController: @unchecked Sendable {
     private let smc = SMC()
     private let lock = NSLock()
     private(set) var manualFans: Set<Int> = []
@@ -366,12 +369,16 @@ final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
 
 // MARK: - Sleep/wake + signals + watchdog
 
+// Top-level globals are main-actor isolated in Swift 6; these are
+// deliberately nonisolated because the C power/signal callbacks and
+// the watchdog timer must reach them. FanController is lock-guarded;
+// the ports are set once at startup before any callback can fire.
 let controller = FanController()
-var powerPort: io_connect_t = 0
-var notificationPort: IONotificationPortRef?
-var powerNotifier: io_object_t = 0
+nonisolated(unsafe) var powerPort: io_connect_t = 0
+nonisolated(unsafe) var notificationPort: IONotificationPortRef?
+nonisolated(unsafe) var powerNotifier: io_object_t = 0
 
-let powerCallback: IOServiceInterestCallback = { _, _, messageType, messageArgument in
+nonisolated(unsafe) let powerCallback: IOServiceInterestCallback = { _, _, messageType, messageArgument in
     // kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300
     if messageType == 0xe0000280 {
         if controller.manualActive {

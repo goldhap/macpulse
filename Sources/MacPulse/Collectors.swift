@@ -2,15 +2,16 @@ import Foundation
 import Darwin
 import IOKit
 import IOKit.ps
+import MacPulseCore
 
 // MARK: - Models
 
-struct CPUSnapshot {
+struct CPUSnapshot: Sendable {
     var totalPercent: Double? = nil
     var perCorePercent: [Double] = []
     var loadAverage: [Double] = []
 }
-struct MemorySnapshot {
+struct MemorySnapshot: Sendable {
     var total: UInt64 = 0
     var used: UInt64? = nil
     var app: UInt64? = nil
@@ -20,13 +21,14 @@ struct MemorySnapshot {
     var free: UInt64? = nil
     var swapUsed: UInt64? = nil
     var swapTotal: UInt64? = nil
-    var pressureLevel: Int = 1
+    /// nil = could not be read (unavailable, never assumed normal)
+    var pressureLevel: Int? = nil
     var usedPercent: Double? {
         guard let used, total > 0 else { return nil }
         return Double(used) / Double(total) * 100
     }
 }
-struct BatterySnapshot {
+struct BatterySnapshot: Sendable {
     var present = false
     var percent: Double? = nil
     var isCharging = false
@@ -37,7 +39,7 @@ struct BatterySnapshot {
     var designCapacitymAh: Int? = nil
     var maxCapacitymAh: Int? = nil
 }
-struct VolumeInfo: Identifiable {
+struct VolumeInfo: Identifiable, Sendable {
     var id: String { path }
     var name: String
     var path: String
@@ -53,20 +55,34 @@ struct VolumeInfo: Identifiable {
         return Double(free) / Double(total) * 100
     }
 }
-struct NetworkSnapshot {
+struct NetworkInterfaceInfo: Identifiable, Sendable {
+    var id: String { name }
+    var name: String
+    var ip: String?
+    var downBytesPerSec: Double?
+    var upBytesPerSec: Double?
+    var isPhysical: Bool
+}
+struct NetworkSnapshot: Sendable {
+    /// Aggregate over physical (en*) interfaces only; VPN/bridge/AWDL
+    /// traffic is excluded so it is not double-counted. nil = not
+    /// enough trustworthy data yet (first sample, reset, removal).
     var downBytesPerSec: Double? = nil
     var upBytesPerSec: Double? = nil
-    var interfaces: [(name: String, ip: String?)] = []
+    var interfaces: [NetworkInterfaceInfo] = []
 }
-struct ProcessInfoRow: Identifiable {
+struct ProcessInfoRow: Identifiable, Sendable, Equatable {
     var id: Int32 { pid }
     var pid: Int32
     var name: String
     var cpuPercent: Double?
     var memoryBytes: UInt64
     var threads: Int32
+    /// Process start time (epoch seconds) captured at listing, used to
+    /// detect PID reuse before signalling. nil if unreadable.
+    var startTime: Double? = nil
 }
-struct SystemSnapshot {
+struct SystemSnapshot: Sendable {
     var model: String = "—"
     var cpuName: String = "—"
     var cores: Int = 0
@@ -145,7 +161,7 @@ final class CPUCollector {
 func sampleMemory() -> MemorySnapshot {
     var snap = MemorySnapshot()
     snap.total = ProcessInfo.processInfo.physicalMemory
-    snap.pressureLevel = sysctlInt("kern.memorystatus_vm_pressure_level") ?? 1
+    snap.pressureLevel = sysctlInt("kern.memorystatus_vm_pressure_level")
 
     var stats = vm_statistics64()
     var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
@@ -155,7 +171,11 @@ func sampleMemory() -> MemorySnapshot {
         }
     }
     if kr == KERN_SUCCESS {
-        let page = UInt64(vm_kernel_page_size)
+        // host_page_size instead of the shared mutable vm_kernel_page_size
+        // global (not concurrency-safe under strict checking).
+        var pageSize: vm_size_t = 0
+        host_page_size(mach_host_self(), &pageSize)
+        let page = UInt64(pageSize)
         let appPages = stats.internal_page_count > stats.purgeable_count
             ? stats.internal_page_count - stats.purgeable_count : 0
         snap.app = UInt64(appPages) * page
@@ -250,15 +270,14 @@ func sampleVolumes() -> [VolumeInfo] {
 // MARK: - Network (getifaddrs counters, local only — no external calls)
 
 final class NetworkCollector {
-    private var previous: (down: UInt64, up: UInt64, time: Date)?
+    private var tracker = NetworkRateTracker()
     func sample() -> NetworkSnapshot {
         var snap = NetworkSnapshot()
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return snap }
         defer { freeifaddrs(ifaddr) }
-        var down: UInt64 = 0, up: UInt64 = 0
+        var counters: [InterfaceCounter] = []
         var ips: [String: String] = [:]
-        var names: [String] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let name = String(cString: cur.pointee.ifa_name)
@@ -267,9 +286,10 @@ final class NetworkCollector {
                 if cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
                    let data = cur.pointee.ifa_data {
                     let ifData = data.assumingMemoryBound(to: if_data.self).pointee
-                    down += UInt64(ifData.ifi_ibytes)
-                    up += UInt64(ifData.ifi_obytes)
-                    if !names.contains(name) { names.append(name) }
+                    counters.append(InterfaceCounter(
+                        name: name,
+                        downBytes: UInt64(ifData.ifi_ibytes),
+                        upBytes: UInt64(ifData.ifi_obytes)))
                 }
                 if cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET) {
                     var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -281,16 +301,23 @@ final class NetworkCollector {
             }
             ptr = cur.pointee.ifa_next
         }
-        snap.interfaces = names.sorted().map { ($0, ips[$0]) }
-        let now = Date()
-        if let prev = previous {
-            let dt = now.timeIntervalSince(prev.time)
-            if dt > 0.1 {
-                snap.downBytesPerSec = Double(down &- prev.down) / dt
-                snap.upBytesPerSec = Double(up &- prev.up) / dt
-            }
+        // Aggregate = addressed physical interfaces only (see
+        // InterfaceCounter.isPhysical): an en* with no IPv4 is a
+        // virtual/host-only adapter whose bytes would double-count.
+        let addressedCounters = counters.map { counter -> InterfaceCounter in
+            var c = counter
+            c.isPhysical = counter.name.hasPrefix("en") && ips[counter.name] != nil
+            return c
         }
-        previous = (down, up, now)
+        let rates = tracker.sample(counters: addressedCounters, now: Date())
+        snap.downBytesPerSec = rates.downBytesPerSec
+        snap.upBytesPerSec = rates.upBytesPerSec
+        snap.interfaces = rates.perInterface
+            .sorted { $0.name < $1.name }
+            .map { NetworkInterfaceInfo(name: $0.name, ip: ips[$0.name],
+                                        downBytesPerSec: $0.downBytesPerSec,
+                                        upBytesPerSec: $0.upBytesPerSec,
+                                        isPhysical: $0.isPhysical) }
         return snap
     }
 }
@@ -329,7 +356,8 @@ final class ProcessCollector {
             seen.insert(pid)
             rows.append(ProcessInfoRow(pid: pid, name: name, cpuPercent: cpuPercent,
                                        memoryBytes: info.pti_resident_size,
-                                       threads: info.pti_threadnum))
+                                       threads: info.pti_threadnum,
+                                       startTime: ProcessQuit.startTime(pid: pid)))
         }
         previousCPUTime = previousCPUTime.filter { seen.contains($0.key) }
         return rows
@@ -371,10 +399,10 @@ func dumpMetricsAndExit() -> Never {
     func u(_ v: UInt64?) -> String { v.map(String.init) ?? "nil" }
     print("model=\(sys.model) cpuName=\(sys.cpuName) cores=\(sys.cores) ramBytes=\(sys.memoryTotal) os=\(sys.osVersion) uptimeSec=\(Int(sys.uptime))")
     print("cpuTotalPercent=\(d(cpu.totalPercent)) perCore=\(cpu.perCorePercent.map { String(format: "%.1f", $0) }.joined(separator: ",")) load=\(cpu.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: ","))")
-    print("memTotal=\(mem.total) memUsed=\(u(mem.used)) memApp=\(u(mem.app)) memWired=\(u(mem.wired)) memCompressed=\(u(mem.compressed)) memCached=\(u(mem.cached)) memFree=\(u(mem.free)) swapUsed=\(u(mem.swapUsed)) swapTotal=\(u(mem.swapTotal)) pressure=\(mem.pressureLevel)")
+    print("memTotal=\(mem.total) memUsed=\(u(mem.used)) memApp=\(u(mem.app)) memWired=\(u(mem.wired)) memCompressed=\(u(mem.compressed)) memCached=\(u(mem.cached)) memFree=\(u(mem.free)) swapUsed=\(u(mem.swapUsed)) swapTotal=\(u(mem.swapTotal)) pressure=\(mem.pressureLevel.map(String.init) ?? "unavailable")")
     print("batteryPresent=\(bat.present) batteryPercent=\(d(bat.percent)) charging=\(bat.isCharging) onAC=\(bat.onAC) minutesRemaining=\(bat.minutesRemaining.map(String.init) ?? "nil") cycles=\(bat.cycleCount.map(String.init) ?? "nil") healthPercent=\(d(bat.healthPercent))")
     for v in vols { print("volume name=\(v.name) path=\(v.path) total=\(u(v.total)) free=\(u(v.free)) internal=\(v.isInternal)") }
-    print("netDownBps=\(d(net.downBytesPerSec)) netUpBps=\(d(net.upBytesPerSec)) interfaces=\(net.interfaces.map { "\($0.name):\($0.ip ?? "-")" }.joined(separator: ","))")
+    print("netDownBps=\(d(net.downBytesPerSec)) netUpBps=\(d(net.upBytesPerSec)) interfaces=\(net.interfaces.map { "\($0.name):\($0.ip ?? "-"):down=\(d($0.downBytesPerSec))" }.joined(separator: ","))")
     let thermal = ThermalCollector().sample()
     print("smcAvailable=\(thermal.smcAvailable) cpuTempC=\(d(thermal.cpuTemp)) hottest=\(thermal.hottest.map { "\($0.key):\(String(format: "%.1f", $0.celsius))" } ?? "nil") sensorCount=\(thermal.sensors.count)")
     for sensor in thermal.sensors { print("sensor \(sensor.key) \(sensor.label) \(String(format: "%.2f", sensor.celsius))") }

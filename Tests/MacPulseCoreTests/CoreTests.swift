@@ -144,3 +144,137 @@ final class Phase23CoreTests: XCTestCase {
         XCTAssertFalse(FanHelperPeerLogic.isAllowedPeer(identifier: nil))
     }
 }
+
+final class NetworkRateTrackerTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 4_000_000)
+    func testFirstSampleUnavailableNotZero() {
+        var tracker = NetworkRateTracker()
+        let r = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 1_000_000, upBytes: 500_000)], now: t0)
+        XCTAssertNil(r.downBytesPerSec)
+        XCTAssertNil(r.upBytesPerSec)
+        XCTAssertNil(r.perInterface.first?.downBytesPerSec)
+    }
+    func testPhysicalAggregateExcludesVPNDoubleCount() {
+        var tracker = NetworkRateTracker()
+        _ = tracker.sample(counters: [
+            InterfaceCounter(name: "en0", downBytes: 0, upBytes: 0),
+            InterfaceCounter(name: "utun6", downBytes: 0, upBytes: 0),
+            InterfaceCounter(name: "bridge0", downBytes: 0, upBytes: 0)], now: t0)
+        // Same 2 MB crosses en0 and the tunnel; aggregate must count it once.
+        let r = tracker.sample(counters: [
+            InterfaceCounter(name: "en0", downBytes: 2_000_000, upBytes: 200_000),
+            InterfaceCounter(name: "utun6", downBytes: 2_000_000, upBytes: 200_000),
+            InterfaceCounter(name: "bridge0", downBytes: 2_000_000, upBytes: 200_000)],
+            now: t0.addingTimeInterval(2))
+        XCTAssertEqual(r.downBytesPerSec, 1_000_000)
+        XCTAssertEqual(r.upBytesPerSec, 100_000)
+        // Per-interface tunnel rate is still reported.
+        XCTAssertEqual(r.perInterface.first { $0.name == "utun6" }?.downBytesPerSec, 1_000_000)
+    }
+    func testCounterResetRebaselinesWithoutHugeSpeed() {
+        var tracker = NetworkRateTracker()
+        _ = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 9_000_000_000, upBytes: 9_000_000)], now: t0)
+        let reset = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 1_000, upBytes: 500)],
+                                   now: t0.addingTimeInterval(2))
+        XCTAssertNil(reset.downBytesPerSec) // unavailable, not wrapping-subtraction garbage
+        let next = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 3_000, upBytes: 1_500)],
+                                  now: t0.addingTimeInterval(4))
+        XCTAssertEqual(next.downBytesPerSec, 1_000)
+        XCTAssertEqual(next.upBytesPerSec, 500)
+    }
+    func testInterfaceRemovalAndAddition() {
+        var tracker = NetworkRateTracker()
+        _ = tracker.sample(counters: [
+            InterfaceCounter(name: "en0", downBytes: 0, upBytes: 0),
+            InterfaceCounter(name: "en5", downBytes: 0, upBytes: 0)], now: t0)
+        // en5 removed: aggregate unavailable this tick, en0 rate still known.
+        let removed = tracker.sample(counters: [
+            InterfaceCounter(name: "en0", downBytes: 2_000, upBytes: 0)],
+            now: t0.addingTimeInterval(2))
+        XCTAssertNil(removed.downBytesPerSec)
+        XCTAssertEqual(removed.perInterface.first?.downBytesPerSec, 1_000)
+        // en7 appears with a big cumulative counter: no burst in aggregate.
+        let added = tracker.sample(counters: [
+            InterfaceCounter(name: "en0", downBytes: 4_000, upBytes: 0),
+            InterfaceCounter(name: "en7", downBytes: 500_000_000, upBytes: 0)],
+            now: t0.addingTimeInterval(4))
+        XCTAssertEqual(added.downBytesPerSec, 1_000)
+        XCTAssertNil(added.perInterface.first { $0.name == "en7" }?.downBytesPerSec)
+    }
+    func testLongGapRebaselines() {
+        var tracker = NetworkRateTracker()
+        _ = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 0, upBytes: 0)], now: t0)
+        let r = tracker.sample(counters: [InterfaceCounter(name: "en0", downBytes: 10_000_000, upBytes: 0)],
+                               now: t0.addingTimeInterval(3600)) // sleep
+        XCTAssertNil(r.downBytesPerSec)
+    }
+}
+
+final class StatusLogicTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 5_000_000)
+    func testMissingDataIsNotNormal() {
+        XCTAssertEqual(StatusLogic.overall(paused: false, hasAttentionItems: false,
+                                           essentialDataAvailable: false,
+                                           lastUpdated: now, now: now, staleAfter: 10),
+                       .notEnoughData)
+        XCTAssertEqual(StatusLogic.overall(paused: false, hasAttentionItems: false,
+                                           essentialDataAvailable: true,
+                                           lastUpdated: nil, now: now, staleAfter: 10),
+                       .notEnoughData)
+    }
+    func testPausedAndStaleAndAttention() {
+        XCTAssertEqual(StatusLogic.overall(paused: true, hasAttentionItems: false,
+                                           essentialDataAvailable: true,
+                                           lastUpdated: now, now: now, staleAfter: 10), .paused)
+        XCTAssertEqual(StatusLogic.overall(paused: false, hasAttentionItems: false,
+                                           essentialDataAvailable: true,
+                                           lastUpdated: now.addingTimeInterval(-60),
+                                           now: now, staleAfter: 10), .stale)
+        XCTAssertEqual(StatusLogic.overall(paused: false, hasAttentionItems: true,
+                                           essentialDataAvailable: true,
+                                           lastUpdated: now, now: now, staleAfter: 10),
+                       .needsAttention)
+        XCTAssertEqual(StatusLogic.overall(paused: false, hasAttentionItems: false,
+                                           essentialDataAvailable: true,
+                                           lastUpdated: now, now: now, staleAfter: 10), .normal)
+    }
+    func testMemoryPressureUnavailable() {
+        XCTAssertEqual(AlertLogic.memoryHealth(usedPercent: 50, pressureLevel: nil), .unavailable)
+        XCTAssertEqual(AlertLogic.memoryHealth(usedPercent: nil, pressureLevel: nil), .unavailable)
+        XCTAssertEqual(AlertLogic.memoryHealth(usedPercent: 99, pressureLevel: nil), .elevated)
+        XCTAssertEqual(AlertLogic.memoryHealth(usedPercent: 50, pressureLevel: 1), .normal)
+    }
+}
+
+final class ProcessQuitTests: XCTestCase {
+    func testValidateDecisions() {
+        XCTAssertEqual(ProcessQuit.validate(pid: 1, expectedStart: 1, currentStart: 1, selfPID: 99),
+                       .protectedProcess)
+        XCTAssertEqual(ProcessQuit.validate(pid: 99, expectedStart: 1, currentStart: 1, selfPID: 99),
+                       .protectedProcess)
+        XCTAssertEqual(ProcessQuit.validate(pid: 123, expectedStart: 1, currentStart: nil, selfPID: 99),
+                       .alreadyExited)
+        XCTAssertEqual(ProcessQuit.validate(pid: 123, expectedStart: 1, currentStart: 2, selfPID: 99),
+                       .identityChanged)
+        XCTAssertNil(ProcessQuit.validate(pid: 123, expectedStart: 1, currentStart: 1, selfPID: 99))
+    }
+    func testQuitDisposableProcessAndIdentityGuard() throws {
+        let sleep = Process()
+        sleep.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleep.arguments = ["30"]
+        try sleep.run()
+        let pid = sleep.processIdentifier
+        let start = ProcessQuit.startTime(pid: pid)
+        XCTAssertNotNil(start)
+        // Wrong identity (simulated PID reuse): must refuse, process stays alive.
+        XCTAssertEqual(ProcessQuit.quit(pid: pid, expectedStart: (start ?? 0) + 100),
+                       .identityChanged)
+        XCTAssertTrue(sleep.isRunning)
+        // Correct identity: SIGTERM delivered, process exits.
+        XCTAssertNil(ProcessQuit.quit(pid: pid, expectedStart: start))
+        sleep.waitUntilExit()
+        XCTAssertFalse(sleep.isRunning)
+        // Already gone: clear failure, not silent success.
+        XCTAssertEqual(ProcessQuit.quit(pid: pid, expectedStart: start), .alreadyExited)
+    }
+}

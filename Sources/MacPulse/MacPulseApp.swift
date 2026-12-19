@@ -164,7 +164,7 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
+            .navigationSplitViewColumnWidth(min: 232, ideal: 248, max: 290)
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 8) {
                     Circle().fill(monitor.paused ? Color.orange : Color.green)
@@ -204,16 +204,22 @@ struct ContentView: View {
 
     @ViewBuilder
     private func row(_ s: AppSection) -> some View {
+        let value = liveValue(s)
         HStack(spacing: 9) {
             IconChip(icon: s.icon, color: s.color, size: 24)
             Text(s.rawValue)
-            Spacer()
-            if let v = liveValue(s) {
-                Text(v).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            if let value {
+                Text(value).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
             }
         }
         .tag(s)
         .padding(.vertical, 1)
+        .help(value.map { "\(s.rawValue) — \($0)" } ?? s.rawValue)
+        .accessibilityLabel(value.map { "\(s.rawValue), \($0)" } ?? s.rawValue)
     }
 
     private func liveValue(_ s: AppSection) -> String? {
@@ -322,6 +328,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: 540, height: 640)
+        .onAppear { monitor.fanClient.refreshStatus() }
         .confirmationDialog("Reset all MacPulse settings?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) {
                 if let domain = Bundle.main.bundleIdentifier {
@@ -461,7 +468,8 @@ struct SettingsView: View {
                 }
             }
             section("About", "info.circle.fill", .indigo) {
-                note("MacPulse — local-first, no analytics, no accounts. Sensors/fans/GPU/SMART use undocumented SMC/IOKit interfaces, documented in the README. Manual fan control needs the privileged helper (Sensors & Fans).")
+                note("MacPulse — local-first, no analytics, no accounts. Sensors/fans/GPU/SMART use undocumented SMC/IOKit interfaces, documented in the README.")
+                note(monitor.fanClient.statusSummary)
             }
         }
     }

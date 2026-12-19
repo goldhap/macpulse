@@ -248,16 +248,32 @@ struct OverviewView: View {
     }
 
     private var header: some View {
-        let ok = monitor.alerts.isEmpty
+        // Missing/stale/paused data is never presented as "normal".
+        let status = monitor.overallStatus
+        let ok = status == .normal
+        let statusColor: Color = ok ? .green
+            : status == .needsAttention ? .orange : .secondary
+        let statusIcon = ok ? "checkmark.seal.fill"
+            : status == .needsAttention ? "exclamationmark.triangle.fill"
+            : status == .paused ? "pause.circle.fill" : "questionmark.circle.fill"
+        let statusTitle: String = {
+            switch status {
+            case .normal: return "Your Mac looks normal"
+            case .needsAttention: return "Something needs attention"
+            case .notEnoughData: return "Not enough data yet"
+            case .paused: return "Monitoring paused"
+            case .stale: return "Data may be stale"
+            }
+        }()
         return HStack(alignment: .center, spacing: 16) {
             ZStack {
-                Circle().fill((ok ? Color.green : Color.orange).opacity(0.16))
+                Circle().fill(statusColor.opacity(0.16))
                     .frame(width: 54, height: 54)
-                Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 26)).foregroundStyle(ok ? .green : .orange)
+                Image(systemName: statusIcon)
+                    .font(.system(size: 26)).foregroundStyle(statusColor)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(ok ? "Your Mac looks normal" : "Something needs attention")
+                Text(statusTitle)
                     .font(.title2.weight(.bold))
                 Text("\(monitor.system.model) · \(monitor.system.osVersion) · up \(Format.duration(seconds: monitor.system.uptime))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -283,11 +299,13 @@ struct OverviewView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button(monitor.paused ? "Resume" : "Pause") { monitor.setPaused(!monitor.paused) }
+                        .help(monitor.paused ? "Resume monitoring" : "Pause monitoring")
+                        .accessibilityLabel(monitor.paused ? "Resume monitoring" : "Pause monitoring")
                     .buttonStyle(.bordered)
             }
         }
         .padding(18)
-        .background(LinearGradient(colors: [(ok ? Color.green : Color.orange).opacity(0.14),
+        .background(LinearGradient(colors: [statusColor.opacity(0.14),
                                             Color.clear],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous))
@@ -338,7 +356,7 @@ struct OverviewView: View {
                      caption: "\(Format.bytes(monitor.memory.used)) of \(Format.bytes(monitor.memory.total)) used")
             Sparkline(values: monitor.memoryHistory.values, color: MP.memory, fixedMax: 100)
                 .frame(height: 44)
-            Text("Pressure: \(["", "Normal", "Warning", "", "Critical"][min(monitor.memory.pressureLevel, 4)]) · Swap \(Format.bytes(monitor.memory.swapUsed))")
+            Text("Pressure: \(monitor.memory.pressureLevel.map { ["", "Normal", "Warning", "", "Critical"][min(max($0, 0), 4)] } ?? "Unavailable") · Swap \(Format.bytes(monitor.memory.swapUsed))")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -383,6 +401,8 @@ struct OverviewView: View {
                 BigValue(value: Format.bytesPerSecond(monitor.network.upBytesPerSec), caption: "Upload")
             }
             Sparkline(values: monitor.downHistory.values, color: MP.network).frame(height: 36)
+            Text("Physical interfaces (en*) total — VPN tunnel traffic excluded so it is not counted twice.")
+                .font(.caption2).foregroundStyle(.secondary)
             let addressed = monitor.network.interfaces.filter { $0.ip != nil }
             if addressed.isEmpty {
                 Text("No addressed interfaces").font(.caption).foregroundStyle(.secondary)
@@ -514,6 +534,8 @@ struct MenuPopoverView: View {
                 } label: { Label("Dashboard", systemImage: "gauge.with.dots.needle.50percent") }
                 .buttonStyle(.borderedProminent)
                 Button(monitor.paused ? "Resume" : "Pause") { monitor.setPaused(!monitor.paused) }
+                        .help(monitor.paused ? "Resume monitoring" : "Pause monitoring")
+                        .accessibilityLabel(monitor.paused ? "Resume monitoring" : "Pause monitoring")
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
             }

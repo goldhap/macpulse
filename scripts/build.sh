@@ -11,7 +11,7 @@ swift build -c release --arch arm64 --arch x86_64
 
 BIN=".build/apple/Products/Release/MacPulse"
 HELPER=".build/apple/Products/Release/MacPulseFanHelper"
-APP="dist/MacPulse.app"
+APP="${MACPULSE_APP_DIR:-dist/MacPulse.app}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" \
          "$APP/Contents/Library/PrivilegedHelperTools" \

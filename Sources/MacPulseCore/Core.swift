@@ -48,7 +48,7 @@ public enum Format {
 
 // MARK: - History ring buffer (pure, unit-tested)
 
-public struct HistoryBuffer: Equatable {
+public struct HistoryBuffer: Equatable, Sendable {
     public private(set) var values: [Double] = []
     public let capacity: Int
     public init(capacity: Int = 120) { self.capacity = max(1, capacity) }
@@ -63,7 +63,7 @@ public struct HistoryBuffer: Equatable {
 
 // MARK: - Status / alert logic (pure, unit-tested)
 
-public enum Health: String, Equatable {
+public enum Health: String, Equatable, Sendable {
     case normal = "Normal"
     case elevated = "Elevated"
     case high = "High"
@@ -77,13 +77,17 @@ public enum AlertLogic {
         if p >= 70 { return .elevated }
         return .normal
     }
-    public static func memoryHealth(usedPercent: Double?, pressureLevel: Int) -> Health {
-        // kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical
-        if pressureLevel >= 4 { return .high }
-        if pressureLevel == 2 { return .elevated }
+    public static func memoryHealth(usedPercent: Double?, pressureLevel: Int?) -> Health {
+        // kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical.
+        // nil pressure = could not be read: that is unavailable, never normal
+        // (a very high used% is still honestly elevated on its own).
+        if let pressureLevel {
+            if pressureLevel >= 4 { return .high }
+            if pressureLevel == 2 { return .elevated }
+        }
         guard let p = usedPercent else { return .unavailable }
         if p >= 95 { return .elevated }
-        return .normal
+        return pressureLevel == nil ? .unavailable : .normal
     }
     public static func storageHealth(freePercent: Double?) -> Health {
         guard let p = freePercent else { return .unavailable }

@@ -503,11 +503,12 @@ struct MemoryView: View {
         }
     }
     private var pressureLabel: String {
-        ["", "Normal", "Warning", "", "Critical"][min(max(monitor.memory.pressureLevel, 0), 4)]
+        guard let level = monitor.memory.pressureLevel else { return "Unavailable" }
+        return ["", "Normal", "Warning", "", "Critical"][min(max(level, 0), 4)]
     }
     private var pressureColor: Color {
-        monitor.memory.pressureLevel >= 4 ? .red
-            : monitor.memory.pressureLevel == 2 ? .orange : .green
+        guard let level = monitor.memory.pressureLevel else { return .secondary }
+        return level >= 4 ? .red : level == 2 ? .orange : .green
     }
     private func pctText(_ v: UInt64?, _ total: UInt64) -> String {
         guard let v, total > 0 else { return "—" }
@@ -706,7 +707,7 @@ struct StorageView: View {
 struct NetworkView: View {
     var embedded = false
     @EnvironmentObject var monitor: Monitor
-    private var addressed: [(name: String, ip: String?)] {
+    private var addressed: [NetworkInterfaceInfo] {
         monitor.network.interfaces.filter { $0.ip != nil }
     }
     var body: some View {
@@ -728,7 +729,7 @@ struct NetworkView: View {
                            ? "No addressed interfaces"
                            : addressed.map { "\($0.name) \($0.ip ?? "")" }.joined(separator: "  ·  "),
                        value: Format.bytesPerSecond(monitor.network.downBytesPerSec),
-                       valueCaption: "download now", accent: MP.network,
+                       valueCaption: "download now · physical interfaces total", accent: MP.network,
                        chips: [
                         HeroChip(icon: "arrow.down.circle.fill",
                                  text: "↓ \(Format.bytesPerSecond(monitor.network.downBytesPerSec))",
@@ -770,17 +771,21 @@ struct NetworkView: View {
                     Text("Inactive (no IPv4): \(inactive.map(\.name).joined(separator: ", "))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Text("Download/upload totals count physical interfaces (en*) only. VPN tunnels (utun), bridges and AirDrop (awdl) carry the same bytes as the physical interface, so they are shown per-interface below but excluded from the total to avoid double-counting. A rate shows — when a counter resets, an interface appears/disappears, or data is not yet available.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Local addresses only. MacPulse never contacts an external service to find your public IP.")
                     .font(.caption).foregroundStyle(.secondary)
             }
     }
-    private func interfaceRow(_ iface: (name: String, ip: String?)) -> some View {
+    private func interfaceRow(_ iface: NetworkInterfaceInfo) -> some View {
         HStack(spacing: 10) {
             Image(systemName: iface.ip == nil ? "circle.dashed" : "checkmark.circle.fill")
                 .foregroundStyle(iface.ip == nil ? Color.secondary : Color.green)
             Text(iface.name).font(.callout.weight(.semibold).monospaced())
             Text(interfaceKind(iface.name)).font(.caption).foregroundStyle(.secondary)
             Spacer()
+            Text("↓\(Format.bytesPerSecond(iface.downBytesPerSec)) ↑\(Format.bytesPerSecond(iface.upBytesPerSec))")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(iface.ip ?? "no IPv4")
                 .font(.callout.monospaced())
                 .foregroundStyle(iface.ip == nil ? Color.secondary : Color.primary)
@@ -1143,10 +1148,16 @@ struct ProcessesView: View {
     @State private var search = ""
     @State private var sortByCPU = true
     @State private var pendingQuit: ProcessInfoRow?
-    var rows: [ProcessInfoRow] {
+    @State private var quitError: String?
+    /// Sorted/filtered rows are cached and recomputed only when the
+    /// process list, search, or sort changes — previously `rows` was a
+    /// computed property re-sorting ~700 rows several times per render,
+    /// and renders happen on every 2 s tick.
+    @State private var rows: [ProcessInfoRow] = []
+    private func recomputeRows() {
         let filtered = search.isEmpty ? monitor.processes
             : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
-        return filtered.sorted {
+        rows = filtered.sorted {
             sortByCPU ? ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1)
                       : $0.memoryBytes > $1.memoryBytes
         }
@@ -1157,11 +1168,26 @@ struct ProcessesView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Processes")
+        .onAppear { recomputeRows() }
+        .onChange(of: monitor.processSampleID) { _, _ in recomputeRows() }
+        .onChange(of: search) { _, _ in recomputeRows() }
+        .onChange(of: sortByCPU) { _, _ in recomputeRows() }
+        .alert("Could not quit process", isPresented: Binding(
+            get: { quitError != nil }, set: { if !$0 { quitError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(quitError ?? "") }
         .confirmationDialog("Quit \(pendingQuit?.name ?? "")?",
                             isPresented: Binding(get: { pendingQuit != nil },
                                                  set: { if !$0 { pendingQuit = nil } })) {
             Button("Quit Process", role: .destructive) {
-                if let p = pendingQuit { kill(p.pid, SIGTERM) }
+                if let p = pendingQuit {
+                    // Identity-verified quit: refuses if the PID was
+                    // reused, and surfaces permission/other failures.
+                    if let failure = ProcessQuit.quit(pid: p.pid,
+                                                      expectedStart: p.startTime) {
+                        quitError = "\(p.name) (PID \(p.pid)): \(failure.message)"
+                    }
+                }
                 pendingQuit = nil
             }
             Button("Cancel", role: .cancel) { pendingQuit = nil }
@@ -1203,10 +1229,24 @@ struct ProcessesView: View {
         }
     }
 
+    private var compactHeader: some View {
+        HeroHeader(icon: "list.bullet.rectangle.fill", title: "Processes",
+                   subtitle: "Everything running on this Mac, live · top CPU \(monitor.topCPU.first.map { "\($0.name) \(Format.percent1($0.cpuPercent))" } ?? "—") · top memory \(monitor.topMemory.first.map { "\($0.name) \(Format.bytes($0.memoryBytes))" } ?? "—")",
+                   value: "\(monitor.processes.count)", valueCaption: "processes",
+                   accent: MP.processes,
+                   chips: [
+                    HeroChip(icon: "cpu",
+                             text: "CPU \(Format.percent(monitor.cpu.totalPercent))", color: MP.cpu),
+                    HeroChip(icon: "memorychip",
+                             text: "Memory \(Format.percent(monitor.memory.usedPercent))", color: MP.memory),
+                   ])
+    }
+
     private var appContent: some View {
         VStack(spacing: 0) {
-            ScrollView { header.padding(20) }
-                .frame(maxHeight: 330)
+            // Compact header: the table is the point of this page, so the
+            // hero no longer takes a third of the window.
+            compactHeader.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
             HStack {
                 PillPicker(selection: $sortByCPU, options: [
                     (true, "CPU"), (false, "Memory"),
@@ -1215,42 +1255,12 @@ struct ProcessesView: View {
                 Text("\(rows.count) processes · click ✕ to quit (asks first)")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal, 20).padding(.vertical, 10)
-            Table(rows) {
-                TableColumn("Name") { row in
-                    HStack(spacing: 8) {
-                        Circle().fill(loadColor(row)).frame(width: 8, height: 8)
-                        Text(row.name).lineLimit(1)
-                    }
-                }
-                TableColumn("PID") { Text(String($0.pid)).monospacedDigit()
-                    .foregroundStyle(.secondary) }.width(64)
-                TableColumn("CPU") { row in
-                    HStack(spacing: 8) {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(.primary.opacity(0.08))
-                                Capsule().fill(MP.processes)
-                                    .frame(width: max(geo.size.width
-                                        * CGFloat(min((row.cpuPercent ?? 0) / 100, 1)), 3))
-                            }
-                        }.frame(width: 56, height: 6)
-                        Text(Format.percent1(row.cpuPercent)).monospacedDigit()
-                            .fontWeight(.semibold)
-                    }
-                }.width(140)
-                TableColumn("Memory") { Text(Format.bytes($0.memoryBytes)).monospacedDigit() }
-                    .width(96)
-                TableColumn("Threads") { Text(String($0.threads)).monospacedDigit()
-                    .foregroundStyle(.secondary) }.width(72)
-                TableColumn("") { row in
-                    Button(role: .destructive) { pendingQuit = row } label: {
-                        Image(systemName: "xmark.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
-                    .help("Quit process")
-                }.width(36)
-            }
+            // Equatable wrapper: rows only change on the ~10 s process
+            // sample, so the NSTableView is not re-diffed on every
+            // 2 s tick (profiled: table updates + CA commits dominated
+            // Processes-screen CPU).
+            ProcessTable(rows: rows) { pendingQuit = $0 }
+                .equatable()
         }
         .searchable(text: $search, prompt: "Search processes")
     }
@@ -1273,6 +1283,61 @@ struct ProcessesView: View {
     }
 }
 
+
+/// The process table isolated as an Equatable view: SwiftUI skips
+/// re-rendering (and NSTableView re-diffing ~480 rows) while `rows`
+/// is unchanged between process samples.
+private struct ProcessTable: View, Equatable {
+    let rows: [ProcessInfoRow]
+    let onQuit: (ProcessInfoRow) -> Void
+    nonisolated static func == (lhs: ProcessTable, rhs: ProcessTable) -> Bool {
+        lhs.rows == rhs.rows
+    }
+    var body: some View {
+        Table(rows) {
+            TableColumn("Name") { row in
+                HStack(spacing: 8) {
+                    Circle().fill(loadColor(row)).frame(width: 8, height: 8)
+                    Text(row.name).lineLimit(1)
+                }
+            }
+            TableColumn("PID") { Text(String($0.pid)).monospacedDigit()
+                .foregroundStyle(.secondary) }.width(64)
+            TableColumn("CPU") { row in
+                HStack(spacing: 8) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.primary.opacity(0.08))
+                            Capsule().fill(MP.processes)
+                                .frame(width: max(geo.size.width
+                                    * CGFloat(min((row.cpuPercent ?? 0) / 100, 1)), 3))
+                        }
+                    }.frame(width: 56, height: 6)
+                    Text(Format.percent1(row.cpuPercent)).monospacedDigit()
+                        .fontWeight(.semibold)
+                }
+            }.width(140)
+            TableColumn("Memory") { Text(Format.bytes($0.memoryBytes)).monospacedDigit() }
+                .width(96)
+            TableColumn("Threads") { Text(String($0.threads)).monospacedDigit()
+                .foregroundStyle(.secondary) }.width(72)
+            TableColumn("") { row in
+                Button(role: .destructive) { onQuit(row) } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.borderless)
+                .disabled(row.pid <= 1 || row.pid == ProcessInfo.processInfo.processIdentifier)
+                .help("Quit \(row.name) (asks first)")
+                .accessibilityLabel("Quit \(row.name), PID \(row.pid)")
+            }.width(36)
+        }
+    }
+    private func loadColor(_ row: ProcessInfoRow) -> Color {
+        let cpu = row.cpuPercent ?? 0
+        return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
+    }
+}
+
 // MARK: - Alerts & History
 
 struct AlertsView: View {
@@ -1282,16 +1347,25 @@ struct AlertsView: View {
     @State private var confirmClearHistory = false
     @State private var rangeHours = 1.0
     @State private var exportMessage: String? = nil
+    /// Cached range filter: history can hold tens of thousands of
+    /// samples and `ranged` was recomputed several times per render.
+    @State private var ranged: [MetricSample] = []
+    private func recomputeRanged() {
+        ranged = HistoryLogic.inRange(monitor.historySamples, now: Date(), hours: rangeHours)
+    }
 
     var body: some View {
         DetailPage(embedded: embedded, title: "Alerts & History") {
             HeroHeader(icon: "bell.fill", title: "Alerts & History",
-                       subtitle: monitor.alerts.isEmpty
-                           ? "Everything looks normal right now"
+                       subtitle: monitor.paused ? "Monitoring paused — alerts are not being evaluated"
+                           : monitor.overallStatus == .notEnoughData ? "Not enough data yet to judge"
+                           : monitor.overallStatus == .stale ? "Data may be stale"
+                           : monitor.alerts.isEmpty ? "Everything looks normal right now"
                            : "\(monitor.alerts.count) thing(s) need attention",
                        value: "\(monitor.alertHistory.count)",
                        valueCaption: "alerts fired (kept history)", accent: MP.processes,
-                       health: monitor.alerts.isEmpty ? .normal : .elevated,
+                       health: monitor.overallStatus == .normal ? .normal
+                           : monitor.overallStatus == .needsAttention ? .elevated : .unavailable,
                        chips: [
                         HeroChip(icon: "clock.arrow.circlepath",
                                  text: "\(ranged.count) samples in range", color: MP.cpu),
@@ -1346,6 +1420,9 @@ struct AlertsView: View {
                 }
             }
         }
+        .onAppear { recomputeRanged() }
+        .onChange(of: rangeHours) { _, _ in recomputeRanged() }
+        .onChange(of: monitor.historySamples.count) { _, _ in recomputeRanged() }
         .confirmationDialog("Clear alert history?", isPresented: $confirmClearAlerts) {
             Button("Clear", role: .destructive) { monitor.clearAlertHistory() }
             Button("Cancel", role: .cancel) {}
@@ -1360,10 +1437,6 @@ struct AlertsView: View {
                                               set: { if !$0 { exportMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(exportMessage ?? "") }
-    }
-
-    private var ranged: [MetricSample] {
-        HistoryLogic.inRange(monitor.historySamples, now: Date(), hours: rangeHours)
     }
 
     private var historySection: some View {
@@ -1494,6 +1567,8 @@ struct SystemView: View {
                      "IOAccelerator statistics. If a driver reports no utilization, the UI says unavailable instead of guessing.")
                 note("heart.text.square.fill", .green, "Drive health",
                      "SMART via diskutil every ~5 minutes.")
+                note("fan.fill", MP.fan, "Fan control",
+                     monitor.fanClient.statusSummary)
                 note("lock.shield.fill", .indigo, "Privacy",
                      "Local-first: no accounts, no analytics, no network calls. History stays on this Mac.")
             }

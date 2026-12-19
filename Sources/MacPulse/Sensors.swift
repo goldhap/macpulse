@@ -10,12 +10,18 @@ import MacPulseCore
 // MacBookPro16,1 / macOS 26.5.2 (2026-12-19): 2 fans, F0Ac/F1Ac in `flt `,
 // temperatures in `sp78`. Writes from an unprivileged process fail on this
 // Mac (tested with a harmless F0Md=0 write) — manual fan control therefore
-// needs a privileged helper and stays disabled until one is installed and
-// verified (docs/FAN-CONTROL.md). Nothing here ever writes to the SMC.
+// needs a privileged helper (docs/FAN-CONTROL.md); the helper is
+// installed and verified on Prem's Mac (2026-12-19) and the UI shows its
+// live status. Nothing in this file ever writes to the SMC.
 
 final class SMCClient {
     private var connection: io_connect_t = 0
     private(set) var available = false
+    /// Key metadata (size/type) never changes for a given key, so it is
+    /// read once and cached. Profiling (2026-12-19) showed the two-call
+    /// read (keyinfo + bytes) for ~37 keys every 2 s was the single
+    /// biggest sampling cost; caching halves the SMC calls per tick.
+    private var keyInfoCache: [String: (size: Int, type: String, info: [UInt8])] = [:]
 
     init() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault,
@@ -42,11 +48,21 @@ final class SMCClient {
         var query = [UInt8](repeating: 0, count: 80)
         // key field is a host-endian UInt32 of the fourCC value.
         query[0] = chars[3]; query[1] = chars[2]; query[2] = chars[1]; query[3] = chars[0]
-        query[42] = 9 // SMC_CMD_READ_KEYINFO
-        guard let info = call(query), info[40] == 0 else { return nil }
-        let size = Int(info[28]) | Int(info[29]) << 8 | Int(info[30]) << 16 | Int(info[31]) << 24
-        guard size > 0, size <= 32 else { return nil }
-        let type = String(bytes: [info[35], info[34], info[33], info[32]], encoding: .ascii) ?? "????"
+        let size: Int, type: String, info: [UInt8]
+        if let cached = keyInfoCache[key] {
+            (size, type, info) = cached
+        } else {
+            query[42] = 9 // SMC_CMD_READ_KEYINFO
+            guard let fetched = call(query), fetched[40] == 0 else { return nil }
+            let fetchedSize = Int(fetched[28]) | Int(fetched[29]) << 8
+                | Int(fetched[30]) << 16 | Int(fetched[31]) << 24
+            guard fetchedSize > 0, fetchedSize <= 32 else { return nil }
+            size = fetchedSize
+            type = String(bytes: [fetched[35], fetched[34], fetched[33], fetched[32]],
+                          encoding: .ascii) ?? "????"
+            info = fetched
+            keyInfoCache[key] = (size, type, info)
+        }
         var request = query
         request[42] = 5 // SMC_CMD_READ_BYTES
         for i in 28...36 { request[i] = info[i] } // dataSize/dataType/attributes
@@ -90,14 +106,14 @@ final class SMCClient {
 
 // MARK: - Sensor / fan models
 
-struct SensorReading: Identifiable {
+struct SensorReading: Identifiable, Sendable {
     var id: String { key }
     var key: String
     var label: String
     var celsius: Double
 }
 
-struct FanReading: Identifiable {
+struct FanReading: Identifiable, Sendable {
     var id: Int { index }
     var index: Int
     var rpm: Double?
@@ -107,7 +123,7 @@ struct FanReading: Identifiable {
     var mode: Int? // 0 = automatic (F<n>Md), 1 = manual, nil = unknown
 }
 
-struct ThermalSnapshot {
+struct ThermalSnapshot: Sendable {
     var smcAvailable = false
     var sensors: [SensorReading] = []
     var fans: [FanReading] = []
@@ -137,6 +153,8 @@ private let sensorCatalog: [(key: String, label: String)] = [
 
 final class ThermalCollector {
     private let smc = SMCClient()
+    /// Fan count and min/max RPM are hardware constants; read once.
+    private var fanStatics: [(min: Double?, max: Double?)]? = nil
     func sample() -> ThermalSnapshot {
         var snap = ThermalSnapshot()
         snap.smcAvailable = smc.available
@@ -147,13 +165,19 @@ final class ThermalCollector {
                 snap.sensors.append(SensorReading(key: entry.key, label: entry.label, celsius: t))
             }
         }
-        let fanCount = smc.double("FNum").map { Int($0) } ?? 0
-        for i in 0..<min(max(fanCount, 0), 8) {
+        if fanStatics == nil {
+            let fanCount = smc.double("FNum").map { Int($0) } ?? 0
+            fanStatics = (0..<min(max(fanCount, 0), 8)).map { i in
+                (min: SensorLogic.plausibleRPM(smc.double("F\(i)Mn")),
+                 max: SensorLogic.plausibleRPM(smc.double("F\(i)Mx")))
+            }
+        }
+        for (i, statics) in (fanStatics ?? []).enumerated() {
             snap.fans.append(FanReading(
                 index: i,
                 rpm: SensorLogic.plausibleRPM(smc.double("F\(i)Ac")),
-                minRPM: SensorLogic.plausibleRPM(smc.double("F\(i)Mn")),
-                maxRPM: SensorLogic.plausibleRPM(smc.double("F\(i)Mx")),
+                minRPM: statics.min,
+                maxRPM: statics.max,
                 targetRPM: SensorLogic.plausibleRPM(smc.double("F\(i)Tg")),
                 mode: smc.double("F\(i)Md").map { Int($0) }))
         }
@@ -163,7 +187,7 @@ final class ThermalCollector {
 
 // MARK: - GPU (IOAccelerator registry — undocumented PerformanceStatistics)
 
-struct GPUReading: Identifiable {
+struct GPUReading: Identifiable, Sendable {
     var id: String { name }
     var name: String
     var utilizationPercent: Double?   // nil when the driver doesn't report it
@@ -239,8 +263,11 @@ final class DiskActivityCollector {
         defer { previous = (read, write, now) }
         guard let prev = previous else { return (nil, nil) }
         let dt = now.timeIntervalSince(prev.time)
-        guard dt > 0.1 else { return (nil, nil) }
-        return (Double(read &- prev.read) / dt, Double(write &- prev.write) / dt)
+        // Counter reset/wrap or long gap (sleep): unavailable this tick,
+        // never a wrapping-subtraction spike.
+        guard dt > 0.1, dt <= 60, read >= prev.read, write >= prev.write
+        else { return (nil, nil) }
+        return (Double(read - prev.read) / dt, Double(write - prev.write) / dt)
     }
 }
 
@@ -252,7 +279,7 @@ final class DiskActivityCollector {
 // name itself warns the keys may vary — everything is optional and shown
 // only when present. Sampled rarely (every ~5 min) because it spawns a tool.
 
-struct SMARTSnapshot {
+struct SMARTSnapshot: Sendable {
     var device: String = "disk0"
     var mediaName: String? = nil
     var status: String? = nil          // e.g. "Verified", "Failing"

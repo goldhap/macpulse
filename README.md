@@ -198,3 +198,37 @@ Screenshot still blocked over SSH (`screencapture`: "could not create
 image from display") — visual UI inspection, menu-bar popover interaction,
 dark-mode eyeball check, onboarding click-through, and sleep/wake remain
 untested; dark mode uses only semantic system colors by construction.
+
+
+## v0.5.1 fixes (2026-12-19)
+
+- **CPU cost**: sampling moved off the main actor into a background
+  `SamplingEngine` actor; SMC key-info cached (halves SMC calls per
+  tick); fan min/max read once; history recorded every ~10 s with
+  amortized pruning and background JSON save; top-process lists and
+  Processes/Alerts rows cached instead of re-sorting per render;
+  overlapping ticks skipped. Before (v0.5.0, 30 s averages, % of one
+  core, refresh 2 s): Processes 7.83%, Overview 5.70%, menu-bar-only
+  3.83%, paused 0.67%. After (same method/conditions, ~770 system
+  processes, load ~3.4): Processes 6.47%, Overview 5.43% (earlier
+  runs 3.50-5.10% - window-open cost is now dominated by SwiftUI/
+  CoreAnimation re-rendering every tick, not sampling), menu-bar-only
+  1.50%, paused 0.03%. RSS dropped from ~186-190 MB to ~106-125 MB.
+- **Network counters**: tracked per interface; add/remove/reset/wrap
+  re-baseline safely and report unavailable instead of a wrapping
+  spike; first sample is unavailable, not zero. The aggregate counts
+  addressed physical interfaces (en* with IPv4) only — VPN (utun),
+  bridge and AWDL bytes are shown per-interface but excluded from the
+  total so traffic is not double-counted.
+- **Unavailable ≠ normal**: memory pressure that cannot be read shows
+  "Unavailable"; the overview header distinguishes normal /
+  needs-attention / not-enough-data / paused / stale.
+- **Process quit**: identity-verified via process start time (PID-reuse
+  guard), `kill()` result and errno checked, failures shown in an alert.
+- **UI**: wider sidebar (labels no longer truncate) with tooltips and
+  accessibility labels; compact Processes header so the table gets the
+  space; one shared fan-helper status line in Sensors & Fans, System
+  and Settings.
+- **Concurrency**: strict-concurrency build is warning-free (SMART and
+  notification flows restructured, `Sendable` conformances added, fan
+  helper globals annotated). 26 unit tests.
