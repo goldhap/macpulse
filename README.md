@@ -91,14 +91,19 @@ build it yourself — it takes about a minute.
 
 - macOS 14 (Sonoma) or later — Intel or Apple Silicon
 - Xcode 15+ (developed against Xcode 26 / Swift 6.3)
-- Python 3 with Pillow **only if** the app-icon PNGs are missing
-  (`pip3 install pillow`) — `scripts/build.sh` regenerates them for you
+- Python 3 with Pillow for generating icons on the first build
 
 ### Build & run
 
+The first build generates the app and menu bar icons. Install Pillow in a
+virtual environment inside the checkout so your system Python stays unchanged.
+
 ```bash
-git clone https://github.com/goldhap/macpulse-.git
-cd macpulse-
+git clone https://github.com/goldhap/macpulse.git
+cd macpulse
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install Pillow
 ./scripts/build.sh        # universal release build → dist/MacPulse.app
 open dist/MacPulse.app
 ```
@@ -193,9 +198,10 @@ Cross-check any number against Activity Monitor, `top`, `vm_stat`,
 - **"MacPulse can't be opened" / unidentified developer** — you copied a
   build from another Mac. Right-click the app → **Open** → **Open**, or
   rebuild from source on this Mac.
-- **Build fails on the app icon** — install Pillow (`pip3 install pillow`)
-  so `scripts/make-icon.py` can regenerate the icon PNGs, then re-run
-  `./scripts/build.sh`.
+- **Build fails on the app icon** — from the repo root, run
+  `source .venv/bin/activate`, then `python3 -m pip install Pillow` and
+  `./scripts/build.sh`. If you skipped the setup above, create the environment
+  first with `python3 -m venv .venv`.
 - **GPU shows "Unavailable"** — your GPU driver doesn't report
   utilization (true for the AMD discrete GPU in the 2019 16″ MacBook Pro).
   That's the driver, not a bug; MacPulse won't invent a number.

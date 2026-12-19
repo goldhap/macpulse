@@ -2,3 +2,7 @@
 dist/
 .DS_Store
 *.xcuserstate
+.venv/
+/Resources/AppIcon-1024.png
+/Resources/AppIcon.iconset/
+/Resources/MenuBarIcon.png

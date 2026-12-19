@@ -20,17 +20,19 @@ that keep it accurate, light, and native are very welcome.
 
 ## Getting started
 
+Use macOS 14 or later, Xcode 15 or later, and Python 3. The first build
+uses Pillow to generate the app and menu bar icons.
+
 ```bash
-git clone https://github.com/goldhap/macpulse-.git
-cd macpulse-
+git clone https://github.com/goldhap/macpulse.git
+cd macpulse
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install Pillow
 ./scripts/build.sh     # → dist/MacPulse.app
 open dist/MacPulse.app
 swift test             # please keep all tests green
 ```
-
-Requirements: macOS 14+, Xcode 15+. If the app-icon PNGs are missing,
-`build.sh` regenerates them via `scripts/make-icon.py` (needs Pillow:
-`pip3 install pillow`).
 
 ## Making changes
 
