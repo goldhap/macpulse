@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="MacPulse — a native macOS system monitor">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#08183a"/>
+      <stop offset="0.55" stop-color="#0a6eff"/>
+      <stop offset="1" stop-color="#00c7be"/>
+    </linearGradient>
+    <linearGradient id="pulse" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#40ffcd"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="360" rx="28" fill="url(#bg)"/>
+  <g fill="#ffffff" opacity="0.14">
+    <circle cx="1080" cy="60" r="5"/><circle cx="1150" cy="60" r="5"/><circle cx="1220" cy="60" r="5"/>
+    <circle cx="1080" cy="120" r="5"/><circle cx="1150" cy="120" r="5"/><circle cx="1220" cy="120" r="5"/>
+    <circle cx="1080" cy="300" r="5"/><circle cx="1150" cy="300" r="5"/><circle cx="1220" cy="300" r="5"/>
+  </g>
+  <g transform="translate(70,70)">
+    <rect x="0" y="0" width="220" height="220" rx="50" fill="#ffffff" opacity="0.12"/>
+    <rect x="36" y="48" width="148" height="106" rx="14" fill="none" stroke="#ffffff" stroke-width="9"/>
+    <line x1="110" y1="154" x2="110" y2="176" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+    <line x1="72" y1="182" x2="148" y2="182" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+    <polyline points="50,102 84,102 98,72 116,128 130,88 140,102 172,102" fill="none" stroke="url(#pulse)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="172" cy="102" r="8" fill="#40ffcd" stroke="#ffffff" stroke-width="3"/>
+  </g>
+  <text x="340" y="158" font-family="-apple-system, 'SF Pro Display', Helvetica, Arial, sans-serif" font-size="84" font-weight="800" fill="#ffffff">MacPulse</text>
+  <text x="344" y="212" font-family="-apple-system, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="30" fill="#d8f6ff">Your Mac's heartbeat — CPU, memory, sensors,</text>
+  <text x="344" y="252" font-family="-apple-system, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="30" fill="#d8f6ff">fans, battery &amp; more. Native, local-first, honest data.</text>
+  <g font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="20" font-weight="600">
+    <rect x="344" y="282" width="150" height="38" rx="19" fill="#ffffff" opacity="0.18"/>
+    <text x="374" y="308" fill="#ffffff">macOS 14+</text>
+    <rect x="510" y="282" width="230" height="38" rx="19" fill="#ffffff" opacity="0.18"/>
+    <text x="540" y="308" fill="#ffffff">Intel + Apple Silicon</text>
+    <rect x="756" y="282" width="170" height="38" rx="19" fill="#ffffff" opacity="0.18"/>
+    <text x="792" y="308" fill="#ffffff">No tracking</text>
+  </g>
+</svg>

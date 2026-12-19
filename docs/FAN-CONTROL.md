@@ -1,7 +1,6 @@
-# Manual fan control — helper implemented, install pending admin approval
+# Manual fan control — privileged helper
 
-**Status (2026-12-19): helper built and bundled; not yet installed.**
-MacPulse v0.3.0 ships `MacPulseFanHelper`, a privileged launchd daemon.
+MacPulse ships `MacPulseFanHelper`, a privileged launchd daemon.
 It is installed only when the user clicks **Fans → Install Fan
 Helper… → Install Helper** and enters their admin password in macOS's own
 dialog. Until then fans stay automatic and the UI says the helper is not
@@ -55,23 +54,27 @@ installed. No simulated control, ever.
 
 ## Verification status
 
-- Unit tests: 16 passed (incl. watchdog restore + peer identifier logic).
-- Built universal, ad-hoc signed, launched on MacBookPro16,1 / macOS
-  26.5.2; `--fan-helper-status` correctly reports not-installed before
-  install.
-- **Not yet verified live:** actual RPM change, return-to-automatic,
-  quit/crash/sleep restore on hardware. That requires the one admin
-  approval step below; the install dialog was triggered 2026-12-19 and
-  timed out unanswered, so nothing was installed.
+- Unit tests cover watchdog restore + peer-identifier logic
+  (`swift test`, 29 tests).
+- **Verified live on hardware** (2019 16" Intel MacBook Pro,
+  macOS 26.5.2, 2026-12-19): helper installed via the admin dialog;
+  fan raised ~1850 → ~3163 RPM at a 3200 RPM target; killing the holding
+  process restored automatic control via the watchdog (verified
+  read-back, `ok=true`); fans left automatic afterwards.
+- Note for T2 Macs: a lone manual-mode write is silently ignored —
+  the helper writes target first, then mode, with retry, and verifies
+  by read-back.
+- **Not yet physically verified:** sleep/wake recovery and crash
+  recovery on hardware. The design restores automatic on sleep and
+  stays automatic after wake; the app UI states this limitation.
+  Power loss / kernel panic cannot be handled by software — the SMC
+  reverts to automatic on reboot, which is the backstop.
 
-## The one step Prem must do
+## Install / uninstall
 
-In MacPulse: **Fans → Install Fan Helper… → Install Helper**,
-then type the Mac admin password in the macOS dialog and click **OK**.
-(Equivalent CLI: `dist/MacPulse.app/Contents/MacOS/MacPulse --install-fan-helper`.)
-
-Then verification (Muse, via CLI, same XPC path as UI):
-`--fan-helper-status`, `--fan-set 3200 0` (observe RPM converge via
-`--dump-metrics`), kill the holding process (watchdog must restore
-mode=0), `--fan-auto`. Only after RPM numbers confirm both directions
-is manual control claimed working.
+- Install: **Fans → Install Fan Helper… → Install Helper**, then approve
+  macOS's admin dialog. (CLI equivalent:
+  `dist/MacPulse.app/Contents/MacOS/MacPulse --install-fan-helper`.)
+- Check status: `MacPulse --fan-helper-status`
+- Uninstall: **Fans → Uninstall helper** (fans return to automatic
+  first, then the daemon and its files are removed).

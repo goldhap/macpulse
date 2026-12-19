@@ -24,6 +24,11 @@ cp Resources/com.prem.macpulse.fanhelper.plist \
 cp Resources/install-fan-helper.sh Resources/uninstall-fan-helper.sh \
    "$APP/Contents/Resources/"
 echo "==> Building app icon (asset catalog + .icns)..."
+# Icon PNGs are generated, not committed: regenerate if missing (needs Pillow).
+if [ ! -f Resources/AppIcon.iconset/icon_512x512@2x.png ] || [ ! -f Resources/MenuBarIcon.png ]; then
+  echo "    icon PNGs missing, generating with scripts/make-icon.py (pip3 install pillow if this fails)"
+  python3 scripts/make-icon.py
+fi
 # actool-compiled catalog is what modern macOS (Tahoe) uses for the Dock
 # icon without the legacy grey plate; .icns remains as fallback.
 CATALOG="$(mktemp -d)/Assets.xcassets"

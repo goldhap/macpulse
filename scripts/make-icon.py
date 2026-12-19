@@ -55,17 +55,18 @@ d.ellipse([x-r,y-r,x+r,y+r],fill=(64,255,205,255),outline=(255,255,255,255),widt
 # inner border
 d.rounded_rectangle(box,radius=rad,outline=(255,255,255,70),width=int(S*0.006))
 out=img.resize((1024,1024),Image.LANCZOS)
-os.makedirs(os.path.expanduser("~/workspace/macpulse/Resources/AppIcon.iconset"),exist_ok=True)
-out.save(os.path.expanduser("~/workspace/macpulse/Resources/AppIcon-1024.png"))
+ROOT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..")
+os.makedirs(os.path.join(ROOT,"Resources/AppIcon.iconset"),exist_ok=True)
+out.save(os.path.join(ROOT,"Resources/AppIcon-1024.png"))
 sizes=[16,32,128,256,512]
 for sz in sizes:
-    out.resize((sz,sz),Image.LANCZOS).save(os.path.expanduser(f"~/workspace/macpulse/Resources/AppIcon.iconset/icon_{sz}x{sz}.png"))
-    out.resize((sz*2,sz*2),Image.LANCZOS).save(os.path.expanduser(f"~/workspace/macpulse/Resources/AppIcon.iconset/icon_{sz}x{sz}@2x.png"))
+    out.resize((sz,sz),Image.LANCZOS).save(os.path.join(ROOT,f"Resources/AppIcon.iconset/icon_{sz}x{sz}.png"))
+    out.resize((sz*2,sz*2),Image.LANCZOS).save(os.path.join(ROOT,f"Resources/AppIcon.iconset/icon_{sz}x{sz}@2x.png"))
 # menu bar template: black pulse on transparent 36x36 @2x-ish
 mb=Image.new("RGBA",(144,144),(0,0,0,0)); md=ImageDraw.Draw(mb)
 mp=[(8,72),(42,72),(58,34),(80,108),(96,56),(106,72),(136,72)]
 md.line(mp,fill=(0,0,0,255),width=13,joint="curve")
 for (x,y) in (mp[0],mp[-1]):
     md.ellipse([x-6,y-6,x+6,y+6],fill=(0,0,0,255))
-mb.save(os.path.expanduser("~/workspace/macpulse/Resources/MenuBarIcon.png"))
+mb.save(os.path.join(ROOT,"Resources/MenuBarIcon.png"))
 print("icon done")
