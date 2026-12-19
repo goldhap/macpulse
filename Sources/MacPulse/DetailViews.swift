@@ -49,22 +49,19 @@ struct HeroHeader: View {
     var accent: Color
     var health: Health = .normal
     var chips: [HeroChip] = []
-    var stableSubtitle = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        Group {
-            if stableSubtitle {
-                horizontalHeader
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    horizontalHeader
-                    VStack(alignment: .leading, spacing: 10) {
-                        leading
-                        trailing(alignment: .leading)
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                leading
+                Spacer(minLength: 12)
+                trailing(alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                leading
+                trailing(alignment: .leading)
             }
         }
         .padding(14)
@@ -80,14 +77,6 @@ struct HeroHeader: View {
             .strokeBorder(accent.opacity(contrast == .increased ? 0.55 : 0.20)))
     }
 
-    private var horizontalHeader: some View {
-        HStack(alignment: .center, spacing: 14) {
-            leading
-            Spacer(minLength: 12)
-            trailing(alignment: .trailing)
-        }
-    }
-
     private var leading: some View {
         HStack(alignment: .center, spacing: 12) {
             IconChip(icon: icon, color: accent, size: 44)
@@ -96,15 +85,8 @@ struct HeroHeader: View {
                     Text(title).font(.title2.weight(.bold)).fixedSize(horizontal: true, vertical: false)
                     HealthPill(health: health)
                 }
-                Group {
-                    if stableSubtitle {
-                        Text(subtitle).lineLimit(2, reservesSpace: true).help(subtitle)
-                    } else {
-                        Text(subtitle)
-                    }
-                }
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !chips.isEmpty {
                     FlowLayout(spacing: 6) {
                         ForEach(chips) { chip in
@@ -1579,17 +1561,68 @@ struct ProcessesView: View {
     @State private var search = ""
     @State private var sortByCPU = true
     @State private var pendingQuit: ProcessInfoRow?
-    @State private var selection: ProcessIdentity?
+    @State private var selectedPID: Int32?
     @State private var quitError: String?
+    /// Sorted/filtered rows are cached and recomputed only when the
+    /// process list, search, or sort changes — previously `rows` was a
+    /// computed property re-sorting ~700 rows several times per render,
+    /// and renders happen on every 2 s tick.
     @State private var rows: [ProcessInfoRow] = []
-    @State private var orderHeld = false
-    @State private var sortRequest = 0
+    /// Scroll state reported by the table coordinator (transitions only).
+    /// While the user is scrolling — or has scrolled away from the top
+    /// to read — a fresh process sample must not re-sort the table
+    /// under their fingers: rows jumping to new positions every ~10 s
+    /// was the Processes scrolling jitter (v0.7.3). Values still update
+    /// in place; the re-sort happens once they are back at the top.
+    @State private var tableScrolling = false
+    @State private var tableAtTop = true
+    @State private var pendingResort = false
+    @State private var prewarmTask: Task<Void, Never>?
 
-    private func recomputeRows(resetPosition: Bool = false) {
-        rows = ProcessList.sorted(monitor.processes, search: search, byCPU: sortByCPU)
-        if resetPosition {
-            sortRequest += 1
-            orderHeld = false
+    private func sortedRows() -> [ProcessInfoRow] {
+        let filtered = search.isEmpty ? monitor.processes
+            : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        return filtered.sorted {
+            sortByCPU ? ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1)
+                      : $0.memoryBytes > $1.memoryBytes
+        }
+    }
+    /// Full recompute: first load, search, or sort change (user action,
+    /// never mid-scroll in practice).
+    private func recomputeRows() {
+        rows = sortedRows()
+        pendingResort = false
+        prewarmIcons()
+    }
+    /// New process sample: defer entirely while scrolling; if scrolled
+    /// away from the top, update values in the existing order instead
+    /// of re-sorting; re-sort only at the top.
+    private func applySample() {
+        if tableScrolling {
+            pendingResort = true
+            return
+        }
+        if !tableAtTop, !rows.isEmpty {
+            let fresh = Dictionary(monitor.processes.map { ($0.pid, $0) },
+                                   uniquingKeysWith: { first, _ in first })
+            var merged = rows.compactMap { fresh[$0.pid] }
+            let known = Set(merged.map(\.pid))
+            let filtered = search.isEmpty ? monitor.processes
+                : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
+            merged += filtered.filter { !known.contains($0.pid) }
+            rows = merged
+            pendingResort = true
+            prewarmIcons()
+            return
+        }
+        recomputeRows()
+    }
+    private func prewarmIcons() {
+        guard !embedded else { return }
+        prewarmTask?.cancel()
+        let snapshot = rows
+        prewarmTask = Task { @MainActor in
+            await ProcessIconCache.prewarm(snapshot)
         }
     }
     var body: some View {
@@ -1598,10 +1631,17 @@ struct ProcessesView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Processes")
-        .onAppear { recomputeRows(resetPosition: true) }
-        .onChange(of: monitor.processSampleID) { _, _ in recomputeRows() }
-        .onChange(of: search) { _, _ in recomputeRows(resetPosition: true) }
-        .onChange(of: sortByCPU) { _, _ in recomputeRows(resetPosition: true) }
+        .onAppear { recomputeRows() }
+        .onChange(of: monitor.processSampleID) { _, _ in applySample() }
+        .onChange(of: tableScrolling) { _, scrolling in
+            if !scrolling, pendingResort { applySample() }
+        }
+        .onChange(of: tableAtTop) { _, atTop in
+            if atTop, pendingResort, !tableScrolling { recomputeRows() }
+        }
+        .onDisappear { prewarmTask?.cancel() }
+        .onChange(of: search) { _, _ in recomputeRows() }
+        .onChange(of: sortByCPU) { _, _ in recomputeRows() }
         .alert("Could not quit process", isPresented: Binding(
             get: { quitError != nil }, set: { if !$0 { quitError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -1680,24 +1720,24 @@ struct ProcessesView: View {
                     Button("Clear search") { search = "" }.buttonStyle(.bordered)
                 }
                 Spacer()
-                if orderHeld {
-                    Button("Resume live sorting") { recomputeRows(resetPosition: true) }
-                        .buttonStyle(.link).font(.caption)
-                        .help("Values stay live. Return to the top to sort again.")
-                } else {
-                    Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }.frame(minHeight: 26).padding(.horizontal, 16).padding(.vertical, 8)
-            if let selection {
-                ProcessesSelectedDetail(identity: selection,
+                Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+            if let selectedPID {
+                ProcessesSelectedDetail(pid: selectedPID,
                                         onQuit: { pendingQuit = $0 },
-                                        onClear: { self.selection = nil })
+                                        onClear: { self.selectedPID = nil })
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            ProcessTable(rows: rows, selection: selection, sortRequest: sortRequest,
-                         onSelect: { selection = $0 }, onQuit: { pendingQuit = $0 },
-                         onHold: { orderHeld = $0 })
+            // Equatable wrapper: rows only change on the ~10 s process
+            // sample, so the NSTableView is not re-diffed on every
+            // 2 s tick (profiled: table updates + CA commits dominated
+            // Processes-screen CPU).
+            ProcessTable(rows: rows, selectedPID: selectedPID,
+                         onSelect: { selectedPID = $0 },
+                         onQuit: { pendingQuit = $0 },
+                         onScrolling: { tableScrolling = $0 },
+                         onAtTop: { tableAtTop = $0 })
                 // The Table must take exactly the leftover height.
                 // Without this it reports a content-sized ideal height
                 // (~1400 pt for ~460 rows), the VStack outgrows the
@@ -1724,9 +1764,17 @@ struct ProcessesView: View {
         }.padding(16)
     }
 
+    private func loadColor(_ row: ProcessInfoRow) -> Color {
+        let cpu = row.cpuPercent ?? 0
+        return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
+    }
 }
 
-/// Live header metrics have their own observation scope.
+
+
+/// Compact Processes header as its own view: it reads live CPU/memory
+/// from Monitor, so isolating it means the 2 s tick re-renders only
+/// this header — not ProcessesView's body and not the table (v0.7.3).
 private struct ProcessesCompactHeader: View {
     @Environment(Monitor.self) private var monitor
     var body: some View {
@@ -1739,21 +1787,20 @@ private struct ProcessesCompactHeader: View {
                              text: "CPU \(monitor.cpu.totalPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.cpu),
                     HeroChip(icon: "memorychip",
                              text: "Memory \(monitor.memory.usedPercent.map { Format.percent($0) } ?? "Unavailable")", color: MP.memory),
-                   ], stableSubtitle: true)
+                   ])
     }
 }
 
 /// Selected-process detail as its own view for the same reason: live
 /// values update here without re-rendering the table's parent.
 private struct ProcessesSelectedDetail: View {
-    let identity: ProcessIdentity
-    private var pid: Int32 { identity.pid }
+    let pid: Int32
     let onQuit: (ProcessInfoRow) -> Void
     let onClear: () -> Void
     @Environment(Monitor.self) private var monitor
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let row = monitor.processes.first(where: { $0.identity == identity }) {
+            if let row = monitor.processes.first(where: { $0.pid == pid }) {
                 Image(nsImage: ProcessIconCache.icon(for: row, size: 34))
                     .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
@@ -1840,11 +1887,459 @@ enum ProcessIconCache {
         var index = 0
         while index < rows.count {
             if Task.isCancelled { return }
-            let chunk = rows[index..<min(index + 12, rows.count)]
+            let chunk = rows[index..<min(index + 40, rows.count)]
             for row in chunk { _ = icon(for: row) }
-            index += chunk.count
+            index += 40
             try? await Task.sleep(nanoseconds: 16_000_000)
         }
+    }
+}
+
+/// Native NSTableView process table (v0.7.3).
+///
+/// SwiftUI's Table was the scrolling-jitter root cause on Prem's Mac:
+/// ~800 rows of SwiftUI hosting cells, re-diffed/re-laid-out on every
+/// process sample, with the main thread saturating during scroll
+/// (measured ~98% CPU and 7.8% idle on the Processes page, v0.7.2).
+/// NSTableView with cell reuse — the Activity Monitor approach —
+/// only creates/configures visible cells, reloads are cheap, and
+/// scrolling is AppKit-native. Columns stay resizable, selection and
+/// keyboard navigation are native, and the coordinator also reports
+/// scroll transitions so samples never re-sort mid-scroll.
+private struct ProcessTable: NSViewRepresentable {
+    let rows: [ProcessInfoRow]
+    let selectedPID: Int32?
+    let onSelect: (Int32?) -> Void
+    let onQuit: (ProcessInfoRow) -> Void
+    let onScrolling: (Bool) -> Void
+    let onAtTop: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let coordinator = context.coordinator
+        coordinator.onSelect = onSelect
+        coordinator.onQuit = onQuit
+        coordinator.onScrolling = onScrolling
+        coordinator.onAtTop = onAtTop
+        coordinator.rows = rows
+
+        let table = NSTableView()
+        table.dataSource = coordinator
+        table.delegate = coordinator
+        table.rowHeight = 30
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.usesAlternatingRowBackgroundColors = true
+        table.style = .inset
+        table.allowsColumnResizing = true
+        table.allowsColumnReordering = false
+        table.allowsMultipleSelection = false
+        table.allowsEmptySelection = true
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.setAccessibilityLabel("Processes")
+
+        func column(_ id: String, _ title: String,
+                    min: CGFloat, ideal: CGFloat, max: CGFloat) {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            col.title = title
+            col.minWidth = min
+            col.width = ideal
+            col.maxWidth = max
+            col.resizingMask = .userResizingMask
+            table.addTableColumn(col)
+        }
+        column("name", "Name", min: 220, ideal: 340, max: 720)
+        column("pid", "PID", min: 56, ideal: 68, max: 110)
+        column("cpu", "CPU", min: 130, ideal: 150, max: 220)
+        column("memory", "Memory", min: 84, ideal: 104, max: 170)
+        column("threads", "Threads", min: 64, ideal: 78, max: 130)
+        column("quit", "", min: 36, ideal: 40, max: 56)
+
+        let menu = NSMenu()
+        menu.delegate = coordinator
+        table.menu = menu
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .windowBackgroundColor
+        scroll.borderType = .noBorder
+        coordinator.tableView = table
+        coordinator.scrollView = scroll
+        coordinator.observeScrolling()
+        table.reloadData()
+        coordinator.syncSelection(selectedPID)
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onSelect = onSelect
+        coordinator.onQuit = onQuit
+        coordinator.onScrolling = onScrolling
+        coordinator.onAtTop = onAtTop
+        if coordinator.rows != rows {
+            coordinator.rows = rows
+            coordinator.reloadPreservingScrollAndSelection(selectedPID)
+        } else {
+            coordinator.syncSelection(selectedPID)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.stopObserving()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource,
+                             NSTableViewDelegate, NSMenuDelegate {
+        var rows: [ProcessInfoRow] = []
+        var onSelect: ((Int32?) -> Void)?
+        var onQuit: ((ProcessInfoRow) -> Void)?
+        var onScrolling: ((Bool) -> Void)?
+        var onAtTop: ((Bool) -> Void)?
+        weak var tableView: NSTableView?
+        weak var scrollView: NSScrollView?
+        private var syncingSelection = false
+        private var observers: [NSObjectProtocol] = []
+        private var scrolling = false
+        private var atTop = true
+        private var scrollEndTask: Task<Void, Never>?
+
+        // MARK: Data source
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView,
+                       viewFor tableColumn: NSTableColumn?,
+                       row: Int) -> NSView? {
+            guard row < rows.count, let columnID = tableColumn?.identifier.rawValue
+            else { return nil }
+            let process = rows[row]
+            switch columnID {
+            case "name":
+                let cell = dequeue(tableView, "nameCell") { ProcessNameCell() }
+                cell.configure(process)
+                return cell
+            case "cpu":
+                let cell = dequeue(tableView, "cpuCell") { ProcessCPUCell() }
+                cell.configure(process)
+                return cell
+            case "quit":
+                let cell = dequeue(tableView, "quitCell") { ProcessQuitCell() }
+                cell.configure(process, target: self,
+                               action: #selector(quitClicked(_:)))
+                return cell
+            default:
+                let cell = dequeue(tableView, "textCell-\(columnID)") {
+                    ProcessTextCell()
+                }
+                switch columnID {
+                case "pid":
+                    cell.configure(String(process.pid), secondary: true)
+                case "memory":
+                    cell.configure(Format.bytes(process.memoryBytes),
+                                   secondary: false)
+                default:
+                    cell.configure(String(process.threads), secondary: true)
+                }
+                return cell
+            }
+        }
+
+        private func dequeue<T: NSView>(_ tableView: NSTableView,
+                                        _ identifier: String,
+                                        make: () -> T) -> T {
+            let id = NSUserInterfaceItemIdentifier(identifier)
+            if let reused = tableView.makeView(withIdentifier: id,
+                                               owner: nil) as? T {
+                return reused
+            }
+            let view = make()
+            view.identifier = id
+            return view
+        }
+
+        // MARK: Selection
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !syncingSelection, let tableView else { return }
+            let row = tableView.selectedRow
+            onSelect?(row >= 0 && row < rows.count ? rows[row].pid : nil)
+        }
+
+        func syncSelection(_ pid: Int32?) {
+            guard let tableView else { return }
+            let target = pid.flatMap { id in rows.firstIndex { $0.pid == id } }
+            if tableView.selectedRow == (target ?? -1) { return }
+            syncingSelection = true
+            if let target {
+                tableView.selectRowIndexes(IndexSet(integer: target),
+                                           byExtendingSelection: false)
+            } else {
+                tableView.deselectAll(nil)
+            }
+            syncingSelection = false
+        }
+
+        func reloadPreservingScrollAndSelection(_ pid: Int32?) {
+            guard let tableView, let scrollView else { return }
+            let originY = scrollView.contentView.bounds.origin.y
+            tableView.reloadData()
+            syncSelection(pid)
+            // reloadData can clamp/reset the clip origin; restore it
+            // so a sample never yanks the scroll position.
+            if abs(scrollView.contentView.bounds.origin.y - originY) > 0.5 {
+                scrollView.contentView.scroll(
+                    to: NSPoint(x: 0, y: originY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+        }
+
+        // MARK: Quit
+
+        @objc func quitClicked(_ sender: NSButton) {
+            guard let cell = sender.superview as? ProcessQuitCell,
+                  let process = rows.first(where: { $0.pid == cell.pid })
+            else { return }
+            onQuit?(process)
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let tableView, tableView.clickedRow >= 0,
+                  tableView.clickedRow < rows.count else { return }
+            let process = rows[tableView.clickedRow]
+            let item = NSMenuItem(
+                title: "Quit \(process.name) (PID \(process.pid))…",
+                action: #selector(quitFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: process.pid)
+            item.isEnabled = process.pid > 1
+                && process.pid != ProcessInfo.processInfo.processIdentifier
+            menu.addItem(item)
+        }
+
+        @objc func quitFromMenu(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value,
+                  let process = rows.first(where: { $0.pid == pid })
+            else { return }
+            onQuit?(process)
+        }
+
+        // MARK: Scroll reporting (transitions only)
+
+        func observeScrolling() {
+            guard let scrollView else { return }
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification,
+                object: scrollView, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.setScrolling(true) }
+                })
+            observers.append(center.addObserver(
+                forName: NSScrollView.didEndLiveScrollNotification,
+                object: scrollView, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.scheduleScrollEnd() }
+                })
+            observers.append(center.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView, queue: .main) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, let sv = self.scrollView else { return }
+                        self.setScrolling(true)
+                        self.setAtTop(sv.contentView.bounds.origin.y <= 60)
+                        self.scheduleScrollEnd()
+                    }
+                })
+        }
+
+        func stopObserving() {
+            scrollEndTask?.cancel()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+        }
+
+        private func setScrolling(_ value: Bool) {
+            guard scrolling != value else { return }
+            scrolling = value
+            onScrolling?(value)
+        }
+        private func setAtTop(_ value: Bool) {
+            guard atTop != value else { return }
+            atTop = value
+            onAtTop?(value)
+        }
+        /// Momentum/wheel scrolling has no clean end event; 300 ms
+        /// without a bounds change counts as stopped.
+        private func scheduleScrollEnd() {
+            scrollEndTask?.cancel()
+            scrollEndTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                self?.setScrolling(false)
+            }
+        }
+    }
+}
+
+/// Name cell: app icon + load dot + name. Reused, no SwiftUI hosting.
+private final class ProcessNameCell: NSTableCellView {
+    private let dot = NSView()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let icon = NSImageView()
+        icon.imageScaling = .scaleProportionallyDown
+        let label = NSTextField(labelWithString: "")
+        label.lineBreakMode = .byTruncatingTail
+        label.font = .systemFont(ofSize: 13)
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        imageView = icon
+        textField = label
+        addSubview(icon); addSubview(dot); addSubview(label)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+            icon.heightAnchor.constraint(equalToConstant: 18),
+            dot.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 8),
+            dot.heightAnchor.constraint(equalToConstant: 8),
+            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ process: ProcessInfoRow) {
+        imageView?.image = ProcessIconCache.icon(for: process)
+        textField?.stringValue = process.name
+        toolTip = "\(process.name) · PID \(process.pid)"
+        setAccessibilityLabel("\(process.name), PID \(process.pid)")
+        let color: NSColor
+        if let cpu = process.cpuPercent {
+            color = cpu >= 50 ? .systemRed
+                : cpu >= 20 ? .systemOrange
+                : cpu >= 5 ? .systemYellow : .systemGreen
+        } else { color = .secondaryLabelColor }
+        dot.layer?.backgroundColor = color.cgColor
+    }
+}
+
+/// CPU cell: load bar (custom-drawn, no layer tree) + percent.
+private final class ProcessCPUCell: NSTableCellView {
+    private let bar = ProcessBarView()
+    private let label = NSTextField(labelWithString: "")
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        addSubview(bar); addSubview(label)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            bar.centerYAnchor.constraint(equalTo: centerYAnchor),
+            bar.widthAnchor.constraint(equalToConstant: 56),
+            bar.heightAnchor.constraint(equalToConstant: 6),
+            label.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ process: ProcessInfoRow) {
+        bar.fraction = process.cpuPercent.map { min($0 / 100, 1) } ?? 0
+        label.stringValue = process.cpuPercent
+            .map { Format.percent1($0) } ?? "Unavailable"
+    }
+}
+
+private final class ProcessBarView: NSView {
+    var fraction: Double = 0 { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
+        NSColor.quaternaryLabelColor.setFill()
+        track.fill()
+        guard fraction > 0 else { return }
+        let width = max(bounds.width * CGFloat(fraction), 3)
+        let fill = NSBezierPath(
+            roundedRect: NSRect(x: 0, y: 0, width: width, height: bounds.height),
+            xRadius: 3, yRadius: 3)
+        NSColor.systemOrange.setFill()
+        fill.fill()
+    }
+}
+
+/// Plain numeric text cell.
+private final class ProcessTextCell: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        label.lineBreakMode = .byTruncatingTail
+        textField = label
+        addSubview(label)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ text: String, secondary: Bool) {
+        label.stringValue = text
+        label.textColor = secondary ? .secondaryLabelColor : .labelColor
+    }
+}
+
+/// Quit-button cell; stores the PID so a reused cell can never quit
+/// the wrong process after rows change.
+private final class ProcessQuitCell: NSTableCellView {
+    private(set) var pid: Int32 = 0
+    private let button = NSButton()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        button.image = NSImage(systemSymbolName: "xmark.circle",
+                               accessibilityDescription: "Quit process")
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        addSubview(button)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ process: ProcessInfoRow, target: AnyObject,
+                   action: Selector) {
+        pid = process.pid
+        button.target = target
+        button.action = action
+        button.isEnabled = process.pid > 1
+            && process.pid != ProcessInfo.processInfo.processIdentifier
+        button.toolTip = "Quit \(process.name) (asks first)"
+        button.setAccessibilityLabel("Quit \(process.name), PID \(process.pid)")
     }
 }
 
