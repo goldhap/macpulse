@@ -1568,13 +1568,27 @@ struct ProcessesView: View {
     /// computed property re-sorting ~700 rows several times per render,
     /// and renders happen on every 2 s tick.
     @State private var rows: [ProcessInfoRow] = []
+    @State private var scrollingProcesses = false
+    @State private var processOrderPaused = false
     private func recomputeRows() {
         let filtered = search.isEmpty ? monitor.processes
             : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
         rows = filtered.sorted {
-            sortByCPU ? ($0.cpuPercent ?? -1) > ($1.cpuPercent ?? -1)
-                      : $0.memoryBytes > $1.memoryBytes
+            if sortByCPU {
+                let left = $0.cpuPercent ?? -1, right = $1.cpuPercent ?? -1
+                return left == right ? $0.pid < $1.pid : left > right
+            }
+            return $0.memoryBytes == $1.memoryBytes ? $0.pid < $1.pid : $0.memoryBytes > $1.memoryBytes
         }
+    }
+    private func refreshStableRows() {
+        let filtered = search.isEmpty ? monitor.processes
+            : monitor.processes.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        let latest = Dictionary(filtered.map { ($0.pid, $0) }, uniquingKeysWith: { _, newest in newest })
+        let oldIDs = Set(rows.map(\.pid))
+        let retained = rows.compactMap { latest[$0.pid] }
+        let added = filtered.filter { !oldIDs.contains($0.pid) }.sorted { $0.pid < $1.pid }
+        rows = retained + added
     }
     var body: some View {
         Group {
@@ -1583,9 +1597,21 @@ struct ProcessesView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Processes")
         .onAppear { recomputeRows() }
-        .onChange(of: monitor.processSampleID) { _, _ in recomputeRows() }
+        .onDisappear {
+            scrollingProcesses = false
+            processOrderPaused = false
+        }
+        .onChange(of: monitor.processSampleID) { _, _ in
+            if scrollingProcesses { return }
+            if processOrderPaused { refreshStableRows() }
+            else { recomputeRows() }
+        }
+        .onChange(of: scrollingProcesses) { _, active in
+            if active { processOrderPaused = true }
+            else if processOrderPaused { refreshStableRows() }
+        }
         .onChange(of: search) { _, _ in recomputeRows() }
-        .onChange(of: sortByCPU) { _, _ in recomputeRows() }
+        .onChange(of: sortByCPU) { _, _ in processOrderPaused = false; recomputeRows() }
         .alert("Could not quit process", isPresented: Binding(
             get: { quitError != nil }, set: { if !$0 { quitError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -1681,6 +1707,13 @@ struct ProcessesView: View {
                 if !search.isEmpty {
                     Button("Clear search") { search = "" }.buttonStyle(.bordered)
                 }
+                if processOrderPaused {
+                    Button("Resume live sorting") {
+                        processOrderPaused = false
+                        recomputeRows()
+                    }
+                    .help("Process values update while row order is held for scrolling")
+                }
                 Spacer()
                 Text("\(rows.count) shown · select a row for details · ✕ quits after confirmation")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1696,6 +1729,7 @@ struct ProcessesView: View {
             ProcessTable(rows: rows, selectedPID: selectedPID,
                          onSelect: { selectedPID = $0 }) { pendingQuit = $0 }
                 .equatable()
+                .background(ProcessScrollObserver(isScrolling: $scrollingProcesses))
                 // The Table must take exactly the leftover height.
                 // Without this it reports a content-sized ideal height
                 // (~1400 pt for ~460 rows), the VStack outgrows the
@@ -1760,6 +1794,47 @@ struct ProcessesView: View {
     private func loadColor(_ row: ProcessInfoRow) -> Color {
         let cpu = row.cpuPercent ?? 0
         return cpu >= 50 ? .red : cpu >= 20 ? .orange : cpu >= 5 ? .yellow : .green
+    }
+}
+
+/// Hold process ordering during a wheel/trackpad gesture, including momentum.
+/// The monitor is local to the app and only observes events inside this table.
+private struct ProcessScrollObserver: NSViewRepresentable {
+    @Binding var isScrolling: Bool
+    func makeCoordinator() -> Coordinator { Coordinator(isScrolling: $isScrolling) }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.install(view)
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.isScrolling = $isScrolling
+    }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+    final class Coordinator {
+        var isScrolling: Binding<Bool>
+        private var monitor: Any?
+        private var finish: DispatchWorkItem?
+        init(isScrolling: Binding<Bool>) { self.isScrolling = isScrolling }
+        func install(_ view: NSView) {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak view] event in
+                guard let self, let view, event.window === view.window,
+                      view.bounds.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
+                self.finish?.cancel()
+                if !self.isScrolling.wrappedValue { self.isScrolling.wrappedValue = true }
+                let work = DispatchWorkItem { [weak self] in self?.isScrolling.wrappedValue = false }
+                self.finish = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+                return event
+            }
+        }
+        func stop() {
+            finish?.cancel()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 
