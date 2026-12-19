@@ -1,15 +1,16 @@
 import SwiftUI
 import AppKit
 
-/// `--snapshot <dir>`: render key screens to PNG with ImageRenderer using
+/// `--snapshot <dir>`: render every tab to PNG with ImageRenderer using
 /// live sampled data, then exit. Lets us visually verify UI over SSH where
 /// screencapture is blocked. Not part of normal use.
 @MainActor
 func snapshotAndExit(to dir: String) -> Never {
     let monitor = Monitor()
     monitor.start()
-    // Let the timer tick a few times so histories have real points.
-    RunLoop.main.run(until: Date().addingTimeInterval(5))
+    // Let the timer tick so histories/processes have real points
+    // (processes/battery/GPU sample every 5th tick).
+    RunLoop.main.run(until: Date().addingTimeInterval(11))
     let fm = FileManager.default
     try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
@@ -32,11 +33,24 @@ func snapshotAndExit(to dir: String) -> Never {
         print("snapshot \(name): \(path) \(png.count) bytes")
     }
 
-    render("overview-light", OverviewView(embedded: true), size: CGSize(width: 980, height: 980), dark: false)
-    render("overview-dark", OverviewView(embedded: true), size: CGSize(width: 980, height: 980), dark: true)
-    render("sensors-light", SensorsView(embedded: true), size: CGSize(width: 980, height: 980), dark: false)
-    render("cpu-light", CPUView(embedded: true), size: CGSize(width: 980, height: 980), dark: false)
-    render("popover-light", MenuPopoverView(), size: CGSize(width: 320, height: 560), dark: false)
-    render("popover-dark", MenuPopoverView(), size: CGSize(width: 320, height: 560), dark: true)
+    let tabs: [(String, AnyView, CGSize)] = [
+        ("overview", AnyView(OverviewView(embedded: true)), CGSize(width: 980, height: 980)),
+        ("cpu", AnyView(CPUView(embedded: true)), CGSize(width: 980, height: 1160)),
+        ("memory", AnyView(MemoryView(embedded: true)), CGSize(width: 980, height: 1160)),
+        ("gpu", AnyView(GPUView(embedded: true)), CGSize(width: 980, height: 960)),
+        ("sensors", AnyView(SensorsView(embedded: true)), CGSize(width: 980, height: 1620)),
+        ("storage", AnyView(StorageView(embedded: true)), CGSize(width: 980, height: 960)),
+        ("network", AnyView(NetworkView(embedded: true)), CGSize(width: 980, height: 1160)),
+        ("battery", AnyView(BatteryView(embedded: true)), CGSize(width: 980, height: 780)),
+        ("processes", AnyView(ProcessesView(embedded: true)), CGSize(width: 980, height: 1060)),
+        ("alerts", AnyView(AlertsView(embedded: true)), CGSize(width: 980, height: 1520)),
+        ("system", AnyView(SystemView(embedded: true)), CGSize(width: 980, height: 1020)),
+        ("settings", AnyView(SettingsView(embedded: true, monitor: monitor)), CGSize(width: 560, height: 860)),
+        ("popover", AnyView(MenuPopoverView()), CGSize(width: 320, height: 560)),
+    ]
+    for (name, view, size) in tabs {
+        render("\(name)-light", view, size: size, dark: false)
+        render("\(name)-dark", view, size: size, dark: true)
+    }
     exit(0)
 }

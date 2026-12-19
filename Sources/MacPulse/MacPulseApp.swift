@@ -258,6 +258,7 @@ struct OnboardingView: View {
 }
 
 struct SettingsView: View {
+    var embedded = false   // snapshot rendering (ImageRenderer can't do ScrollView)
     @ObservedObject var monitor: Monitor
     @AppStorage("refreshInterval") private var refreshInterval = 2.0
     @AppStorage("appearance") private var appearance = "system"
@@ -280,6 +281,7 @@ struct SettingsView: View {
     @AppStorage("showGPUCard") private var showGPUCard = true
     @AppStorage("historyRetentionHours") private var retentionHours = 24.0
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var tab = 0
     @State private var confirmReset = false
 
     private var alertBinding: Binding<AlertConfig> {
@@ -287,13 +289,39 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        TabView {
-            generalTab.tabItem { Label("General", systemImage: "gearshape") }
-            menuBarTab.tabItem { Label("Menu Bar", systemImage: "menubar.rectangle") }
-            dashboardTab.tabItem { Label("Dashboard", systemImage: "square.grid.2x2") }
-            alertsTab.tabItem { Label("Alerts", systemImage: "bell") }
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                IconChip(icon: "waveform.path.ecg", color: MP.cpu, size: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("MacPulse Settings").font(.title3.weight(.bold))
+                    Text("Monitoring, menu bar, dashboard and alerts — all local to this Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HealthPill(health: monitor.paused ? .elevated : .normal)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14)
+            .background(LinearGradient(colors: [MP.cpu.opacity(0.16), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            Divider()
+            HStack(spacing: 6) {
+                tabButton(0, "General", "gearshape.fill", .gray)
+                tabButton(1, "Menu Bar", "menubar.rectangle", MP.cpu)
+                tabButton(2, "Dashboard", "square.grid.2x2.fill", MP.memory)
+                tabButton(3, "Alerts", "bell.fill", MP.processes)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider()
+            Group {
+                switch tab {
+                case 1: menuBarTab
+                case 2: dashboardTab
+                case 3: alertsTab
+                default: generalTab
+                }
+            }
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 540, height: 640)
         .confirmationDialog("Reset all MacPulse settings?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) {
                 if let domain = Bundle.main.bundleIdentifier {
@@ -305,36 +333,120 @@ struct SettingsView: View {
         }
     }
 
+    private func tabButton(_ index: Int, _ label: String, _ icon: String,
+                           _ color: Color) -> some View {
+        Button {
+            tab = index
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tab == index ? .white : color)
+                    .frame(width: 38, height: 38)
+                    .background(tab == index ? color : color.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(label).font(.caption.weight(tab == index ? .bold : .medium))
+                    .foregroundStyle(tab == index ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(tab == index ? color.opacity(0.10) : .clear,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }.buttonStyle(.plain)
+    }
+
+    // Custom card-based settings (grouped Form renders blank in
+    // ImageRenderer snapshots and looks plain; these match the app design).
+    private func section<Content: View>(_ title: String, _ icon: String,
+                                        _ color: Color,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        Card(title: title, icon: icon, accent: color) { content() }
+    }
+    private func toggleRow(_ label: String, _ icon: String, _ color: Color,
+                           _ binding: Binding<Bool>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(color)
+                .frame(width: 28, height: 28)
+                .background(color.opacity(0.13),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text(label).font(.callout)
+            Spacer()
+            // Custom switch: native Toggle renders as a placeholder in
+            // ImageRenderer snapshots; this matches macOS switch look.
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { binding.wrappedValue.toggle() }
+            } label: {
+                Capsule()
+                    .fill(binding.wrappedValue ? Color.green : Color.primary.opacity(0.22))
+                    .frame(width: 46, height: 27)
+                    .overlay(alignment: binding.wrappedValue ? .trailing : .leading) {
+                        Circle().fill(.white)
+                            .frame(width: 23, height: 23)
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .padding(2)
+                    }
+            }.buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityValue(binding.wrappedValue ? "On" : "Off")
+        }.padding(.vertical, 2)
+    }
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder
+    private func settingsScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if embedded {
+            VStack(alignment: .leading, spacing: 14) { content() }
+                .padding(16)
+                .background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) { content() }
+                    .padding(16)
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
     private var generalTab: some View {
-        Form {
-            Section("Monitoring") {
-                Picker("Refresh every", selection: $refreshInterval) {
-                    Text("1 second").tag(1.0)
-                    Text("2 seconds").tag(2.0)
-                    Text("5 seconds").tag(5.0)
+        settingsScroll {
+            section("Monitoring", "waveform.path.ecg", MP.cpu) {
+                HStack {
+                    Text("Refresh every").font(.callout)
+                    Spacer()
+                    PillPicker(selection: $refreshInterval, options: [
+                        (1.0, "1s"), (2.0, "2s"), (5.0, "5s")], accent: MP.cpu)
+                        .onChange(of: refreshInterval) { monitor.restartTimer() }
                 }
-                .onChange(of: refreshInterval) { monitor.restartTimer() }
-                Toggle("Pause monitoring", isOn: Binding(
-                    get: { monitor.paused }, set: { monitor.setPaused($0) }))
-                Picker("Keep history for", selection: $retentionHours) {
-                    Text("1 hour").tag(1.0)
-                    Text("6 hours").tag(6.0)
-                    Text("24 hours").tag(24.0)
-                    Text("7 days").tag(168.0)
+                Divider().opacity(0.45)
+                toggleRow("Pause monitoring", "pause.circle.fill", .orange,
+                          Binding(get: { monitor.paused },
+                                  set: { monitor.setPaused($0) }))
+                Divider().opacity(0.45)
+                HStack {
+                    Text("Keep history for").font(.callout)
+                    Spacer()
+                    PillPicker(selection: $retentionHours, options: [
+                        (1.0, "1h"), (6.0, "6h"), (24.0, "24h"), (168.0, "7 days")],
+                        accent: MP.cpu)
                 }
-                Text("History is stored only on this Mac (Application Support/MacPulse). Export or clear it in Alerts & History.")
-                    .font(.caption).foregroundStyle(.secondary)
+                note("History is stored only on this Mac (Application Support/MacPulse). Export or clear it in Alerts & History.")
             }
-            Section("Units & appearance") {
-                Toggle("Temperatures in Fahrenheit", isOn: $fahrenheit)
-                Picker("Appearance", selection: $appearance) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
+            section("Units & appearance", "paintbrush.fill", MP.memory) {
+                toggleRow("Temperatures in Fahrenheit", "thermometer", MP.sensors, $fahrenheit)
+                Divider().opacity(0.45)
+                HStack {
+                    Text("Appearance").font(.callout)
+                    Spacer()
+                    PillPicker(selection: $appearance, options: [
+                        ("system", "System"), ("light", "Light"), ("dark", "Dark")],
+                        accent: MP.memory)
                 }
             }
-            Section("General") {
-                Toggle("Launch at login", isOn: $launchAtLogin)
+            section("General", "gearshape.fill", .gray) {
+                toggleRow("Launch at login", "power", .green, $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
                         do {
                             if enabled { try SMAppService.mainApp.register() }
@@ -343,67 +455,87 @@ struct SettingsView: View {
                             launchAtLogin = SMAppService.mainApp.status == .enabled
                         }
                     }
-                Button("Reset settings…", role: .destructive) { confirmReset = true }
+                Divider().opacity(0.45)
+                Button(role: .destructive) { confirmReset = true } label: {
+                    Label("Reset settings…", systemImage: "arrow.counterclockwise")
+                }
             }
-            Section("About") {
-                Text("MacPulse — local-first, no analytics, no accounts. Sensors/fans/GPU/SMART use undocumented SMC/IOKit interfaces, documented in the README. Manual fan control is disabled until a privileged helper is installed and verified (docs/FAN-CONTROL.md).")
-                    .font(.caption).foregroundStyle(.secondary)
+            section("About", "info.circle.fill", .indigo) {
+                note("MacPulse — local-first, no analytics, no accounts. Sensors/fans/GPU/SMART use undocumented SMC/IOKit interfaces, documented in the README. Manual fan control needs the privileged helper (Sensors & Fans).")
             }
-        }.formStyle(.grouped)
+        }
     }
 
     private func orderRows(order: Binding<String>, known: [String],
                            labels: [String: String]) -> some View {
         let resolved = OrderLogic.resolve(stored: order.wrappedValue, known: known)
-        return ForEach(resolved, id: \.self) { item in
-            HStack {
-                Text(labels[item] ?? item)
-                Spacer()
-                Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: -1)
-                    .joined(separator: ",") } label: { Image(systemName: "chevron.up") }
-                    .buttonStyle(.borderless).help("Move up")
-                Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: 1)
-                    .joined(separator: ",") } label: { Image(systemName: "chevron.down") }
-                    .buttonStyle(.borderless).help("Move down")
+        return VStack(spacing: 0) {
+            ForEach(Array(resolved.enumerated()), id: \.element) { i, item in
+                HStack(spacing: 10) {
+                    Text("\(i + 1)").font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.secondary).frame(width: 18)
+                    Text(labels[item] ?? item).font(.callout)
+                    Spacer()
+                    Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: -1)
+                        .joined(separator: ",") } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(.borderless).help("Move up")
+                        .disabled(i == 0)
+                    Button { order.wrappedValue = OrderLogic.move(resolved, item: item, by: 1)
+                        .joined(separator: ",") } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(.borderless).help("Move down")
+                        .disabled(i == resolved.count - 1)
+                }.padding(.vertical, 5)
+                if i < resolved.count - 1 { Divider().opacity(0.45) }
             }
         }
     }
 
     private var menuBarTab: some View {
-        Form {
-            Section("Show in menu bar") {
-                Toggle("CPU", isOn: $menuShowCPU)
-                Toggle("Memory", isOn: $menuShowMemory)
-                Toggle("CPU temperature", isOn: $menuShowTemp)
-                Toggle("Fan speed", isOn: $menuShowFan)
-                Toggle("GPU (when reported)", isOn: $menuShowGPU)
-                Toggle("Network download", isOn: $menuShowNetwork)
-                Toggle("Battery", isOn: $menuShowBattery)
-                Text("Unavailable metrics are omitted, never shown as zero. If space is tight (notch), turn items off — the popover always shows everything.")
-                    .font(.caption).foregroundStyle(.secondary)
+        settingsScroll {
+            section("Show in menu bar", "menubar.rectangle", MP.cpu) {
+                toggleRow("CPU", "cpu", MP.cpu, $menuShowCPU)
+                Divider().opacity(0.45)
+                toggleRow("Memory", "memorychip", MP.memory, $menuShowMemory)
+                Divider().opacity(0.45)
+                toggleRow("CPU temperature", "thermometer", MP.sensors, $menuShowTemp)
+                Divider().opacity(0.45)
+                toggleRow("Fan speed", "fan.fill", MP.fan, $menuShowFan)
+                Divider().opacity(0.45)
+                toggleRow("GPU (when reported)", "display", MP.gpu, $menuShowGPU)
+                Divider().opacity(0.45)
+                toggleRow("Network download", "network", MP.network, $menuShowNetwork)
+                Divider().opacity(0.45)
+                toggleRow("Battery", "battery.75", MP.battery, $menuShowBattery)
+                note("Unavailable metrics are omitted, never shown as zero. If space is tight (notch), turn items off — the popover always shows everything.")
             }
-            Section("Order") {
+            section("Order", "list.number", .indigo) {
                 orderRows(order: $menuOrder,
                           known: ["cpu", "memory", "temp", "fan", "gpu", "network", "battery"],
                           labels: ["cpu": "CPU", "memory": "Memory", "temp": "Temperature",
                                    "fan": "Fan", "gpu": "GPU", "network": "Network",
                                    "battery": "Battery"])
             }
-        }.formStyle(.grouped)
+        }
     }
 
     private var dashboardTab: some View {
-        Form {
-            Section("Show cards") {
-                Toggle("CPU", isOn: $showCPUCard)
-                Toggle("Memory", isOn: $showMemoryCard)
-                Toggle("Sensors & Fans", isOn: $showSensorsCard)
-                Toggle("Battery", isOn: $showBatteryCard)
-                Toggle("Storage", isOn: $showStorageCard)
-                Toggle("Network", isOn: $showNetworkCard)
-                Toggle("GPU", isOn: $showGPUCard)
+        settingsScroll {
+            section("Show cards", "square.grid.2x2.fill", MP.memory) {
+                toggleRow("CPU", "cpu", MP.cpu, $showCPUCard)
+                Divider().opacity(0.45)
+                toggleRow("Memory", "memorychip", MP.memory, $showMemoryCard)
+                Divider().opacity(0.45)
+                toggleRow("Sensors & Fans", "thermometer", MP.sensors, $showSensorsCard)
+                Divider().opacity(0.45)
+                toggleRow("Battery", "battery.75", MP.battery, $showBatteryCard)
+                Divider().opacity(0.45)
+                toggleRow("Storage", "internaldrive", MP.storage, $showStorageCard)
+                Divider().opacity(0.45)
+                toggleRow("Network", "network", MP.network, $showNetworkCard)
+                Divider().opacity(0.45)
+                toggleRow("GPU", "display", MP.gpu, $showGPUCard)
             }
-            Section("Card order") {
+            section("Card order", "list.number", .indigo) {
                 orderRows(order: $cardOrder,
                           known: ["cpu", "memory", "sensors", "battery", "storage",
                                   "network", "gpu", "processes"],
@@ -412,31 +544,39 @@ struct SettingsView: View {
                                    "storage": "Storage", "network": "Network",
                                    "gpu": "GPU", "processes": "Top processes"])
             }
-        }.formStyle(.grouped)
+        }
     }
 
     private var alertsTab: some View {
-        Form {
-            Section("Alerts") {
-                Toggle("Enable alerts", isOn: alertBinding.enabled)
+        settingsScroll {
+            section("Alerts", "bell.fill", MP.processes) {
+                toggleRow("Enable alerts", "bell.fill", MP.processes, alertBinding.enabled)
+                Divider().opacity(0.45)
                 Stepper("CPU sustained ≥ \(Int(alertBinding.wrappedValue.cpuPercent))%",
                         value: alertBinding.cpuPercent, in: 50...100, step: 5)
-                Stepper("for \(Int(alertBinding.wrappedValue.cpuSustainSeconds)) seconds",
+                Stepper("…for \(Int(alertBinding.wrappedValue.cpuSustainSeconds)) seconds",
                         value: alertBinding.cpuSustainSeconds, in: 10...600, step: 10)
                 Stepper("Temperature ≥ \(Int(alertBinding.wrappedValue.temperatureCelsius))°C",
                         value: alertBinding.temperatureCelsius, in: 60...110, step: 1)
-                Toggle("Memory pressure critical", isOn: alertBinding.memoryPressureCritical)
+                Divider().opacity(0.45)
+                toggleRow("Memory pressure critical", "memorychip", MP.memory,
+                          alertBinding.memoryPressureCritical)
+                Divider().opacity(0.45)
                 Stepper("Storage free < \(Int(alertBinding.wrappedValue.storageFreePercent))%",
                         value: alertBinding.storageFreePercent, in: 1...50, step: 1)
                 Stepper("Battery ≤ \(Int(alertBinding.wrappedValue.batteryPercent))% (not charging)",
                         value: alertBinding.batteryPercent, in: 5...50, step: 5)
-                Toggle("Drive SMART warning", isOn: alertBinding.smartWarning)
-                Text("Each alert fires once when its condition starts, then stays quiet while it continues (30-minute cooldown). Fired alerts are kept in Alerts & History even if notifications are denied.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Enable notifications…") { monitor.requestNotificationPermission() }
-                Text("Permission is requested only here or when the first alert fires — never at launch.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Divider().opacity(0.45)
+                toggleRow("Drive SMART warning", "heart.text.square.fill", .green,
+                          alertBinding.smartWarning)
+                note("Each alert fires once when its condition starts, then stays quiet while it continues (30-minute cooldown). Fired alerts are kept in Alerts & History even if notifications are denied.")
             }
-        }.formStyle(.grouped)
+            section("Notifications", "bell.badge.fill", .orange) {
+                Button { monitor.requestNotificationPermission() } label: {
+                    Label("Enable notifications…", systemImage: "bell.badge")
+                }.buttonStyle(.borderedProminent)
+                note("Permission is requested only here or when the first alert fires — never at launch.")
+            }
+        }
     }
 }

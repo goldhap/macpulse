@@ -31,6 +31,21 @@ macOS 26), deployment target macOS 14+, universal Intel + Apple Silicon.
 Design budget: idle CPU < 1%, RAM < 100 MB (2 s sampling, slower data sampled
 less often, history capped at 120 points/metric).
 
+## Individual tabs (v0.5.0)
+
+Every section redesigned to one premium pattern: gradient hero header with
+giant live value + health pill + chips, stat-tile grid, big hoverable chart
+(now/average/peak, axis labels, drag crosshair; long ranges downsampled),
+then polished detail lists. CPU: per-core tile grid. Memory: stacked
+breakdown bar. GPU/storage/battery/fans: ring gauges. Sensors: colour-scaled
+temperature tile grid (green cool → red ≥90 °C). Network: addressed
+interfaces only, inactive collapsed. Processes: summary hero + load bars in
+the table. Alerts & History: pill range picker, three history charts,
+export card. System: spec tiles + hardware-access notes. Settings: custom
+icon tab bar + card sections with pill pickers and custom switches.
+`--snapshot <dir>` now renders **every tab, light + dark** (26 PNGs) for
+visual verification over SSH.
+
 ## UI & icon (v0.4.0)
 
 Premium native design system: per-metric accent colours, icon chips, health
