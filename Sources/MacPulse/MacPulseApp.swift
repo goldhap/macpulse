@@ -28,6 +28,7 @@ enum AppSection: String, CaseIterable, Identifiable {
 struct MacPulseApp: App {
     init() {
         if CommandLine.arguments.contains("--dump-metrics") { dumpMetricsAndExit() }
+        handleFanCLIAndExitIfNeeded()
     }
     @StateObject private var monitor = Monitor()
     @AppStorage("appearance") private var appearance = "system"
@@ -50,6 +51,9 @@ struct MacPulseApp: App {
                 .onAppear { monitor.start() }
                 .onReceive(NotificationCenter.default.publisher(
                     for: NSApplication.willTerminateNotification)) { _ in
+                    // Best-effort immediate restore; the helper watchdog
+                    // (heartbeat loss/disconnect) covers crash/force-quit.
+                    monitor.fanClient.restoreAutomaticOnQuit()
                     monitor.savePersisted()
                 }
         }

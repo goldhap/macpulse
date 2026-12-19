@@ -5,6 +5,7 @@ import MacPulseCore
 
 @MainActor
 final class Monitor: ObservableObject {
+    let fanClient = FanControlClient()
     @Published var cpu = CPUSnapshot()
     @Published var memory = MemorySnapshot()
     @Published var battery = BatterySnapshot()

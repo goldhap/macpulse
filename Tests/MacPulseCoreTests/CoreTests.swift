@@ -131,4 +131,16 @@ final class Phase23CoreTests: XCTestCase {
         let data = try JSONEncoder().encode(cfg)
         XCTAssertEqual(try JSONDecoder().decode(AlertConfig.self, from: data), cfg)
     }
+    func testFanWatchdog() {
+        let now = Date()
+        XCTAssertFalse(FanWatchdogLogic.shouldRestore(manualActive: false, lastHeartbeat: nil, now: now))
+        XCTAssertTrue(FanWatchdogLogic.shouldRestore(manualActive: true, lastHeartbeat: nil, now: now))
+        XCTAssertFalse(FanWatchdogLogic.shouldRestore(manualActive: true, lastHeartbeat: now.addingTimeInterval(-5), now: now))
+        XCTAssertTrue(FanWatchdogLogic.shouldRestore(manualActive: true, lastHeartbeat: now.addingTimeInterval(-16), now: now))
+    }
+    func testFanHelperPeer() {
+        XCTAssertTrue(FanHelperPeerLogic.isAllowedPeer(identifier: "com.prem.macpulse"))
+        XCTAssertFalse(FanHelperPeerLogic.isAllowedPeer(identifier: "com.evil.app"))
+        XCTAssertFalse(FanHelperPeerLogic.isAllowedPeer(identifier: nil))
+    }
 }

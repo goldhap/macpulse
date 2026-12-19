@@ -7,7 +7,10 @@ import MacPulseCore
 struct SensorsView: View {
     @EnvironmentObject var monitor: Monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
-    @State private var confirmFanInfo = false
+    @State private var confirmInstall = false
+    @State private var confirmUninstall = false
+    @State private var pendingManual: (fan: Int, rpm: Double)? = nil
+    @State private var targetRPM: [Int: Double] = [:]
 
     var body: some View {
         ScrollView {
@@ -86,19 +89,91 @@ struct SensorsView: View {
     }
 
     private var fanControlCard: some View {
-        Card(title: "Manual fan control", icon: "fan.badge.minus", health: .unavailable) {
-            Label("Disabled — not verified safe on this Mac yet",
-                  systemImage: "lock.shield").font(.callout.weight(.medium))
-            Text("macOS controls the fans automatically and thermal protections stay fully in charge. Manual control needs a privileged helper running as root; an unprivileged SMC write was tested on this Mac and is rejected, so MacPulse cannot change fan speeds by itself. Installing a helper requires your admin password and explicit approval — MacPulse will never ask for it in chat or simulate control.")
-                .font(.callout).foregroundStyle(.secondary)
-            Button("How fan control would work…") { confirmFanInfo = true }
+        let client = monitor.fanClient
+        return Card(title: "Manual fan control", icon: "fan.badge.minus",
+                    health: client.manualActive ? .elevated
+                        : client.isInstalled ? .normal : .unavailable) {
+            switch client.state {
+            case .unknown:
+                Label("Checking fan helper…", systemImage: "hourglass")
+                    .font(.callout.weight(.medium))
+            case .notInstalled, .error:
+                Label("Helper not installed — fans are automatic (macOS)",
+                      systemImage: "lock.shield").font(.callout.weight(.medium))
+                Text("Changing fan speeds needs a small privileged helper daemon running as root; MacPulse itself cannot write to the SMC (verified on this Mac). Installing it asks for your admin password in macOS's own dialog — MacPulse never sees it. The helper only sets fan speeds within each fan's reported min/max, refuses manual mode at critical temperatures, and restores automatic control when MacPulse quits, crashes, or the Mac sleeps.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Install Fan Helper…") { confirmInstall = true }
+                    .disabled(client.busy)
+            case .installed(let manual, let status):
+                if manual {
+                    Label("Manual control ACTIVE — macOS automatic control is overridden",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                    Button("Return to Automatic") { client.returnToAutomatic() }
+                        .buttonStyle(.borderedProminent).disabled(client.busy)
+                } else {
+                    Label("Helper installed — fans are automatic (macOS)",
+                          systemImage: "checkmark.shield").font(.callout.weight(.medium))
+                }
+                Text(status).font(.caption.monospaced()).foregroundStyle(.secondary)
+                ForEach(monitor.thermal.fans) { fan in
+                    if let mn = fan.minRPM, let mx = fan.maxRPM, mx > mn {
+                        HStack {
+                            Text("Fan \(fan.index + 1)").font(.callout.weight(.medium))
+                            Slider(value: Binding(
+                                get: { targetRPM[fan.index] ?? fan.targetRPM ?? mn },
+                                set: { targetRPM[fan.index] = $0 }),
+                                   in: mn...mx, step: 50)
+                            Text("\(Int(targetRPM[fan.index] ?? fan.targetRPM ?? mn)) RPM")
+                                .font(.callout.monospacedDigit()).frame(width: 90, alignment: .trailing)
+                            Button("Set") {
+                                pendingManual = (fan.index,
+                                                 targetRPM[fan.index] ?? fan.targetRPM ?? mn)
+                            }.disabled(client.busy)
+                        }
+                        Text("Range \(Int(mn))–\(Int(mx)) RPM (fan's own reported limits; the helper clamps to this)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Manual mode is refused if CPU temperature is unknown or ≥100 °C. Quitting MacPulse, a crash, or sleep restores automatic control.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Uninstall Fan Helper…", role: .destructive) { confirmUninstall = true }
+                    .disabled(client.busy)
+            }
+            if let message = client.lastMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
         }
-        .alert("Manual fan control", isPresented: $confirmFanInfo) {
-            Button("OK", role: .cancel) {}
+        .onAppear { client.refreshStatus() }
+        .confirmationDialog("Install the MacPulse fan helper?",
+                            isPresented: $confirmInstall) {
+            Button("Install Helper") { client.installHelper() }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text("A future helper (installed by you with admin approval) would: clamp speeds to each fan's reported min/max, refuse manual mode at critical temperatures, restore automatic control on quit/sleep/helper failure where possible, and verify every change by reading the fan back. Until that helper exists and is verified on this exact Mac, control stays disabled. See docs/FAN-CONTROL.md in the repo.")
+            Text("macOS will ask for your admin password next. This installs a background daemon (com.prem.macpulse.fanhelper) that runs as root and can set fan speeds when MacPulse asks. It does nothing else, accepts commands only from MacPulse, and can be removed any time with Uninstall Fan Helper.")
+        }
+        .confirmationDialog("Uninstall the MacPulse fan helper?",
+                            isPresented: $confirmUninstall) {
+            Button("Uninstall Helper", role: .destructive) { client.uninstallHelper() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Fans return to automatic control and the helper daemon is removed. macOS will ask for your admin password.")
+        }
+        .confirmationDialog("Enable manual fan control?",
+                            isPresented: Binding(get: { pendingManual != nil },
+                                                 set: { if !$0 { pendingManual = nil } })) {
+            Button("Set Fan Manually") {
+                if let pending = pendingManual {
+                    client.setFan(index: pending.fan, rpm: pending.rpm)
+                }
+                pendingManual = nil
+            }
+            Button("Cancel", role: .cancel) { pendingManual = nil }
+        } message: {
+            Text("Fan \((pendingManual?.fan ?? 0) + 1) will run at \(Int(pendingManual?.rpm ?? 0)) RPM and macOS will no longer adjust it automatically while manual mode is active. Higher speeds are louder and use more power; lower speeds let the Mac run hotter. Use Return to Automatic to hand control back — quitting MacPulse or sleeping the Mac also restores automatic.")
         }
     }
+
 }
 
 // MARK: - GPU

@@ -1,7 +1,7 @@
 # MacPulse
 
 A native macOS system monitor: dashboard + menu bar, local-first, honest data.
-Phases 1–3 (fan control disabled, see below). Built for personal use on Prem's Mac (2019 16" Intel MacBook Pro,
+Phases 1–3 + fan-control helper (install pending admin approval, see below). Built for personal use on Prem's Mac (2019 16" Intel MacBook Pro,
 macOS 26), deployment target macOS 14+, universal Intel + Apple Silicon.
 
 ## Phase 1
@@ -95,7 +95,7 @@ and `/usr/sbin/diskutil info -plist` (`SMARTDeviceSpecificKeysMayVaryNotGuarante
 — the name is the warning; every field is optional). All capability-detected
 at runtime.
 
-## Phase 3 (alerts, history, export; fan control disabled)
+## Phase 3 (alerts, history, export) + fan helper
 
 - **Alerts** — configurable thresholds (sustained CPU, temperature, memory
   pressure critical, low storage, low battery, SMART warning), each fires
@@ -112,11 +112,16 @@ at runtime.
 - **Dashboard/menu bar** — cards and menu items can be shown/hidden and
   reordered (Settings, up/down controls, persisted). Menu bar adds CPU
   temperature, fan RPM, GPU %; unavailable metrics are omitted.
-- **Manual fan control: DISABLED.** Unprivileged SMC writes are rejected on
-  this Mac (verified 2026-12-19), so control needs a privileged helper
-  installed with Prem's admin approval. Safety logic (range clamp, refuse at
-  critical/unknown temperature) is implemented and unit-tested; design and
-  enablement checklist in `docs/FAN-CONTROL.md`. No simulated control.
+- **Manual fan control: helper built (v0.3.0), install pending admin
+  approval.** Unprivileged SMC writes are rejected on this Mac (verified
+  2026-12-19), so `MacPulseFanHelper` runs as a launchd root daemon over
+  XPC, installed only via Sensors & Fans → Install Fan Helper + the macOS
+  admin dialog. Helper enforces clamp to fan min/max, refusal at
+  unknown/≥100 °C, verified writes, and automatic restore on
+  quit/crash/sleep/heartbeat loss. SMJobBless/SMAppService need team
+  signing (app is ad-hoc) — rationale and honest limits in
+  `docs/FAN-CONTROL.md`. Live RPM verification pending the install step;
+  no simulated control.
 
 ## Known limitations
 
