@@ -293,3 +293,19 @@ CPU temperature on Sensors and live Fan 1 RPM on Fans.
   and the header/sidebar were pushed off-screen. The table now takes
   exactly the leftover height, and the CPU bar in table cells no longer
   uses a GeometryReader.
+
+## v0.7.2 Smoothness (2026-12-19)
+
+- Migrated `Monitor`/`FanControlClient` from `ObservableObject` to the
+  Observation framework (`@Observable`): SwiftUI now re-renders only views
+  reading the properties that changed, instead of the whole window
+  (sidebar + detail + menu bar) on every 2 s tick — the main
+  scrolling-jank cause.
+- Scrolling pages use `LazyVStack`; cards/tiles/hero use solid fills
+  instead of `.regularMaterial` + shadows (backdrop blur and shadow
+  offscreen passes while scrolling).
+- Removed per-tick bar/ring/numeric-text animations; chart drawn points
+  capped at 160.
+- Measured on Prem's Mac (30 s CPU-time, 2 s refresh, load ~3–5):
+  Overview 4.2% → ~2.2–2.7% of one core. Processes/menu-bar measurements
+  were noisy under high system load; see report. Fans left automatic.

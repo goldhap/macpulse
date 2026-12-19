@@ -24,7 +24,7 @@ struct DetailPage<Content: View>: View {
         .navigationTitle(title)
     }
     private var inner: some View {
-        VStack(alignment: .leading, spacing: 12) { content }
+        LazyVStack(alignment: .leading, spacing: 12) { content }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -68,14 +68,13 @@ struct HeroHeader: View {
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
-                    .fill(.regularMaterial)
+                    .fill(Color(nsColor: .controlBackgroundColor))
                 RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
                     .fill(LinearGradient(colors: [accent.opacity(0.16), accent.opacity(0.02), .clear],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             })
         .overlay(RoundedRectangle(cornerRadius: MP.corner + 4, style: .continuous)
             .strokeBorder(accent.opacity(contrast == .increased ? 0.55 : 0.20)))
-        .shadow(color: accent.opacity(0.08), radius: 6, y: 2)
     }
 
     private var leading: some View {
@@ -113,7 +112,6 @@ struct HeroHeader: View {
                 .foregroundStyle(LinearGradient(
                     colors: [accent, accent.opacity(0.72)],
                     startPoint: .top, endPoint: .bottom))
-                .contentTransition(reduceMotion ? .identity : .numericText())
                 .lineLimit(1).minimumScaleFactor(0.65)
             Text(valueCaption).font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
@@ -149,11 +147,10 @@ struct StatTile: View {
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial,
+        .background(Color(nsColor: .controlBackgroundColor),
                     in: RoundedRectangle(cornerRadius: MP.corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: MP.corner, style: .continuous)
             .strokeBorder(.primary.opacity(0.07)))
-        .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
     }
 }
 
@@ -184,9 +181,9 @@ struct ChartCard: View {
     /// Cap drawn points so long history ranges stay smooth and cheap.
     /// Stride sampling keeps every drawn point an actual recorded sample.
     private var drawn: [HistoryPoint] {
-        guard points.count > 240 else { return points }
-        let stride = Double(points.count - 1) / 239.0
-        return (0..<240).map { points[Int((Double($0) * stride).rounded())] }
+        guard points.count > 160 else { return points }
+        let stride = Double(points.count - 1) / 159.0
+        return (0..<160).map { points[Int((Double($0) * stride).rounded())] }
     }
     private var presentValues: [Double] { points.compactMap(\.value) }
     private var maxV: Double { fixedMax ?? max(presentValues.max() ?? 1, 1) }
@@ -330,7 +327,6 @@ struct RingGauge: View {
                                        startPoint: .bottomLeading, endPoint: .topTrailing),
                         style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: percent)
             VStack(spacing: 1) {
                 Text(centerText)
                     .font(.system(size: size * 0.24, weight: .bold, design: .rounded))
@@ -438,7 +434,7 @@ struct EmptyNote: View {
 
 struct CPUView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     var body: some View {
         DetailPage(embedded: embedded, title: "CPU") {
@@ -492,7 +488,6 @@ struct CPUView: View {
                                                          v >= 85 ? Color.red : v >= 60 ? Color.orange : MP.cpu],
                                                 startPoint: .bottom, endPoint: .top))
                                             .frame(height: max(geo.size.height * CGFloat(min(max(v / 100, 0), 1)), 4))
-                                            .animation(.easeOut(duration: 0.45), value: v)
                                     }
                                 }.frame(height: 42)
                             }
@@ -531,7 +526,7 @@ struct CPUView: View {
 
 struct MemoryView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     var body: some View {
         let m = monitor.memory
         DetailPage(embedded: embedded, title: "Memory") {
@@ -605,7 +600,7 @@ struct MemoryView: View {
 
 struct GPUView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     var body: some View {
         let best = monitor.gpus.compactMap(\.utilizationPercent).max()
         DetailPage(embedded: embedded, title: "GPU") {
@@ -673,7 +668,7 @@ struct GPUView: View {
 
 struct StorageView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     var body: some View {
         let main = monitor.volumes.first
         DetailPage(embedded: embedded, title: "Storage") {
@@ -791,7 +786,7 @@ struct StorageView: View {
 
 struct NetworkView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     private var addressed: [NetworkInterfaceInfo] {
         monitor.network.interfaces.filter { $0.ip != nil }
     }
@@ -893,7 +888,7 @@ struct NetworkView: View {
 
 struct BatteryView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     var body: some View {
         let b = monitor.battery
         DetailPage(embedded: embedded, title: "Battery") {
@@ -975,7 +970,7 @@ struct BatteryView: View {
 
 struct SensorsView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
 
     var body: some View {
@@ -1078,7 +1073,7 @@ struct FansView: View {
         _modeChoice = State(initialValue: initialManual ? .manual : .automatic)
         _selectedPreset = State(initialValue: initialManual ? .balanced : nil)
     }
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var confirmInstall = false
     @State private var confirmUninstall = false
@@ -1562,7 +1557,7 @@ struct FansView: View {
 
 struct ProcessesView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @State private var search = ""
     @State private var sortByCPU = true
     @State private var pendingQuit: ProcessInfoRow?
@@ -1745,7 +1740,7 @@ struct ProcessesView: View {
                 .accessibilityLabel("Clear process selection")
         }
         .padding(11)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(.primary.opacity(0.08)))
     }
@@ -1860,7 +1855,7 @@ private struct ProcessTable: View, Equatable {
 
 struct AlertsView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var confirmClearAlerts = false
     @State private var confirmClearHistory = false
@@ -2021,7 +2016,7 @@ struct AlertsView: View {
 
 struct SystemView: View {
     var embedded = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @State private var copied = false
     var body: some View {
         let s = monitor.system

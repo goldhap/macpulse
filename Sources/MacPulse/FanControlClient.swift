@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import MacPulseCore
 
 // App-side client for the privileged fan helper (launchd daemon + XPC).
@@ -16,13 +17,14 @@ enum FanHelperState: Equatable {
 }
 
 @MainActor
-final class FanControlClient: ObservableObject {
-    @Published private(set) var state: FanHelperState = .unknown
-    @Published private(set) var busy = false
-    @Published private(set) var lastMessage: String? = nil
+@Observable
+final class FanControlClient {
+    private(set) var state: FanHelperState = .unknown
+    private(set) var busy = false
+    private(set) var lastMessage: String? = nil
 
-    private var connection: NSXPCConnection?
-    private var heartbeatTimer: Timer?
+    @ObservationIgnored private var connection: NSXPCConnection?
+    @ObservationIgnored private var heartbeatTimer: Timer?
 
     var manualActive: Bool {
         if case .installed(let manual, _) = state { return manual }

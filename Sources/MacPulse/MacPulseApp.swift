@@ -51,7 +51,7 @@ struct MacPulseApp: App {
         }
         handleFanCLIAndExitIfNeeded()
     }
-    @StateObject private var monitor = Monitor()
+    @State private var monitor = Monitor()
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("menuShowCPU") private var menuShowCPU = true
     @AppStorage("menuShowMemory") private var menuShowMemory = true
@@ -66,7 +66,7 @@ struct MacPulseApp: App {
     var body: some Scene {
         WindowGroup(id: "main") {
             ContentView()
-                .environmentObject(monitor)
+                .environment(monitor)
                 .preferredColorScheme(appearance == "light" ? .light
                                       : appearance == "dark" ? .dark : nil)
                 .onAppear { monitor.start() }
@@ -84,7 +84,7 @@ struct MacPulseApp: App {
         }
 
         MenuBarExtra {
-            MenuPopoverView().environmentObject(monitor)
+            MenuPopoverView().environment(monitor)
                 .onAppear { monitor.start() }
         } label: {
             HStack(spacing: 4) {
@@ -142,7 +142,7 @@ struct MacPulseApp: App {
 }
 
 struct ContentView: View {
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("useFahrenheit") private var fahrenheit = false
     @State private var section: AppSection? = .overview
     @AppStorage("hasOnboarded") private var hasOnboarded = false
@@ -270,7 +270,7 @@ struct OnboardingView: View {
 struct SettingsView: View {
     var embedded = false   // snapshot rendering (ImageRenderer can't do ScrollView)
     var initialTab = 0
-    @ObservedObject var monitor: Monitor
+    var monitor: Monitor
     @AppStorage("refreshInterval") private var refreshInterval = 2.0
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("useFahrenheit") private var fahrenheit = false
@@ -301,7 +301,7 @@ struct SettingsView: View {
     init(embedded: Bool = false, monitor: Monitor, initialTab: Int = 0) {
         self.embedded = embedded
         self.initialTab = initialTab
-        _monitor = ObservedObject(wrappedValue: monitor)
+        self.monitor = monitor
         _tab = State(initialValue: initialTab)
     }
 
@@ -426,12 +426,12 @@ struct SettingsView: View {
     @ViewBuilder
     private func settingsScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if embedded {
-            VStack(alignment: .leading, spacing: 14) { content() }
+            LazyVStack(alignment: .leading, spacing: 14) { content() }
                 .padding(16)
                 .background(Color(nsColor: .windowBackgroundColor))
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) { content() }
+                LazyVStack(alignment: .leading, spacing: 14) { content() }
                     .padding(16)
             }
             .background(Color(nsColor: .windowBackgroundColor))

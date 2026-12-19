@@ -18,7 +18,7 @@ func snapshotAndExit(to dir: String) -> Never {
 
     func render<V: View>(_ name: String, _ view: V, size: CGSize, dark: Bool) {
         let renderer = ImageRenderer(content:
-            view.environmentObject(monitor)
+            view.environment(monitor)
                 .environment(\.colorScheme, dark ? .dark : .light)
                 .frame(width: size.width, height: size.height)
                 .background(dark ? Color.black : Color(nsColor: .windowBackgroundColor)))

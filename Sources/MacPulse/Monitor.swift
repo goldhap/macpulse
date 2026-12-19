@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import UserNotifications
-import Combine
+import Observation
 import MacPulseCore
 
 /// One tick of collected data, produced off the main actor.
@@ -25,7 +25,7 @@ struct SampleBundle: Sendable {
 /// (menu bar only) MacPulse still averaged 3.83% CPU over 30 s, and
 /// `sample` showed Monitor.sample() — mostly SMC reads — plus SwiftUI
 /// flush on the main thread. Collectors now run here; the main actor
-/// only applies finished snapshots to @Published state.
+/// only applies finished snapshots to observable state.
 actor SamplingEngine {
     private let cpuCollector = CPUCollector()
     private let networkCollector = NetworkCollector()
@@ -57,56 +57,55 @@ actor SamplingEngine {
     }
 }
 
+/// @Observable (Observation framework): SwiftUI tracks which properties
+/// each view actually reads, so a CPU tick no longer re-renders the
+/// whole window (sidebar + detail + menu bar) the way the single
+/// ObservableObject objectWillChange did — that full-tree invalidation
+/// every 2 s was the main scrolling-jank cause (v0.7.2).
 @MainActor
-final class Monitor: ObservableObject {
+@Observable
+final class Monitor {
     let fanClient = FanControlClient()
-    @Published var cpu = CPUSnapshot()
-    @Published var memory = MemorySnapshot()
-    @Published var battery = BatterySnapshot()
-    @Published var volumes: [VolumeInfo] = []
-    @Published var network = NetworkSnapshot()
-    @Published var processes: [ProcessInfoRow] = []
+    var cpu = CPUSnapshot()
+    var memory = MemorySnapshot()
+    var battery = BatterySnapshot()
+    var volumes: [VolumeInfo] = []
+    var network = NetworkSnapshot()
+    var processes: [ProcessInfoRow] = []
     /// Bumps on each process sample so views can cache sorted rows.
-    @Published private(set) var processSampleID = 0
+    private(set) var processSampleID = 0
     /// Cached at process-sample time so views never re-sort ~700 rows
     /// on every render (that was part of the Processes-page CPU cost).
-    @Published private(set) var topCPU: [ProcessInfoRow] = []
-    @Published private(set) var topMemory: [ProcessInfoRow] = []
-    @Published var system = SystemSnapshot()
-    @Published var thermal = ThermalSnapshot()
-    @Published var gpus: [GPUReading] = []
-    @Published var smart = SMARTSnapshot()
-    @Published var diskReadBps: Double? = nil
-    @Published var diskWriteBps: Double? = nil
-    @Published var lastUpdated: Date? = nil
-    @Published var paused = false
-    @Published var alertHistory: [FiredAlert] = []
-    @Published var historySamples: [MetricSample] = []
+    private(set) var topCPU: [ProcessInfoRow] = []
+    private(set) var topMemory: [ProcessInfoRow] = []
+    var system = SystemSnapshot()
+    var thermal = ThermalSnapshot()
+    var gpus: [GPUReading] = []
+    var smart = SMARTSnapshot()
+    var diskReadBps: Double? = nil
+    var diskWriteBps: Double? = nil
+    var lastUpdated: Date? = nil
+    var paused = false
+    var alertHistory: [FiredAlert] = []
+    var historySamples: [MetricSample] = []
 
-    @Published var cpuHistory = HistoryBuffer()
-    @Published var memoryHistory = HistoryBuffer()
-    @Published var downHistory = HistoryBuffer()
-    @Published var upHistory = HistoryBuffer()
-    @Published var tempHistory = HistoryBuffer()
-    @Published var fanHistory = HistoryBuffer()
-    @Published var gpuHistory = HistoryBuffer()
+    var cpuHistory = HistoryBuffer()
+    var memoryHistory = HistoryBuffer()
+    var downHistory = HistoryBuffer()
+    var upHistory = HistoryBuffer()
+    var tempHistory = HistoryBuffer()
+    var fanHistory = HistoryBuffer()
+    var gpuHistory = HistoryBuffer()
 
-    private let engine = SamplingEngine()
-    private var fanClientCancellable: AnyCancellable?
-
-    init() {
-        // Fan helper state lives in a nested ObservableObject; forward
-        // its changes so every screen showing helper status re-renders
-        // with the same truth.
-        fanClientCancellable = fanClient.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-    }
-    private var alertEngine = AlertEngine()
-    private var timer: Timer?
-    private var tick = 0
-    private var samplingInFlight = false
-    private var lastHistorySave = Date.distantPast
-    private var lastSMARTSample = Date.distantPast
+    // Nested @Observable: views reading fanClient.state/manualActive
+    // track those properties directly, no forwarding needed.
+    @ObservationIgnored private let engine = SamplingEngine()
+    @ObservationIgnored private var alertEngine = AlertEngine()
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var samplingInFlight = false
+    @ObservationIgnored private var lastHistorySave = Date.distantPast
+    @ObservationIgnored private var lastSMARTSample = Date.distantPast
 
     var refreshInterval: Double {
         let v = UserDefaults.standard.double(forKey: "refreshInterval")
@@ -114,9 +113,12 @@ final class Monitor: ObservableObject {
     }
     /// Cached: this was JSON-decoded from UserDefaults on every tick
     /// (evaluateAlerts + alerts + overallStatus all read it).
-    private var cachedAlertConfig: AlertConfig?
+    @ObservationIgnored private var cachedAlertConfig: AlertConfig?
+    /// Bumped when alertConfig changes so views reading it re-render.
+    private(set) var alertConfigVersion = 0
     var alertConfig: AlertConfig {
         get {
+            _ = alertConfigVersion  // register Observation dependency
             if let cachedAlertConfig { return cachedAlertConfig }
             let cfg: AlertConfig
             if let data = UserDefaults.standard.data(forKey: "alertConfig"),
@@ -131,7 +133,7 @@ final class Monitor: ObservableObject {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: "alertConfig")
             }
-            objectWillChange.send()
+            alertConfigVersion += 1
         }
     }
     var retentionHours: Double {
@@ -245,7 +247,7 @@ final class Monitor: ObservableObject {
         }
         // Record one stored sample per slow tick (~10 s at the default
         // refresh): plenty for history/export, and it keeps the
-        // @Published history array from invalidating views every 2 s.
+        // history array from invalidating views every 2 s.
         if bundle.processes != nil { recordHistory() }
         evaluateAlerts()
         lastUpdated = Date()

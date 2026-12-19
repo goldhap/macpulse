@@ -89,7 +89,6 @@ struct IconChip: View {
             .background(LinearGradient(colors: [color.opacity(0.85), color],
                                        startPoint: .top, endPoint: .bottom),
                         in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-            .shadow(color: color.opacity(0.18), radius: 2, y: 1)
     }
 }
 
@@ -229,11 +228,12 @@ struct Card<Content: View>: View {
         }
         .padding(compact ? 11 : 16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(.regularMaterial,
+        // Solid fill, no material/shadow: backdrop blur + shadow on
+        // every card forced offscreen passes while scrolling (v0.7.2).
+        .background(Color(nsColor: .controlBackgroundColor),
                     in: RoundedRectangle(cornerRadius: MP.corner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: MP.corner, style: .continuous)
             .strokeBorder(.primary.opacity(contrast == .increased ? 0.35 : 0.08)))
-        .shadow(color: .black.opacity(0.04), radius: 4, y: 1)
     }
 }
 
@@ -249,7 +249,6 @@ struct BigValue: View {
                 .font(.system(size: compact ? 24 : 32, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(tint)
-                .contentTransition(reduceMotion ? .identity : .numericText())
                 .lineLimit(1).minimumScaleFactor(0.7)
             Text(caption).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -278,7 +277,6 @@ struct BarRow: View {
                                              startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(geo.size.width * CGFloat(min(max((percent ?? 0) / 100, 0), 1)),
                                           (percent ?? 0) > 0 ? 6 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: percent)
                 }
             }.frame(height: 7)
         }
@@ -305,7 +303,7 @@ struct OverviewView: View {
     var densityOverride: String? = nil
     var onOpenSection: (String) -> Void = { _ in }
     @State private var showStatusHelp = false
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @AppStorage("showCPUCard") var showCPU = true
     @AppStorage("showMemoryCard") var showMemory = true
     @AppStorage("showBatteryCard") var showBattery = true
@@ -328,7 +326,7 @@ struct OverviewView: View {
     }
 
     private var content: some View {
-            VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+            LazyVStack(alignment: .leading, spacing: compact ? 10 : 14) {
                 header
                 if !monitor.alerts.isEmpty { alertsCard }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 240 : 250), spacing: compact ? 10 : 14)], spacing: compact ? 10 : 14) {
@@ -660,7 +658,7 @@ struct OverviewView: View {
 // MARK: - Menu bar popover
 
 struct MenuPopoverView: View {
-    @EnvironmentObject var monitor: Monitor
+    @Environment(Monitor.self) private var monitor
     @Environment(\.openWindow) private var openWindow
     @AppStorage("useFahrenheit") private var fahrenheit = false
     private var popoverHealth: Health {
